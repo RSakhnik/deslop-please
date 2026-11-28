@@ -412,10 +412,15 @@ fn accessor_candidates_track_lent_written_and_read_fields() {
 struct Wrapper { items: Vec<u32>, head: usize }
 impl Wrapper {
 fn items(&self) -> &Vec<u32> { &self.items }
+fn items_mut(&mut self) -> &mut Vec<u32> { &mut self.items }
 fn head(&self) -> usize { self.head }
 fn set_head(&mut self, head: usize) { self.head = head; }
 fn take(self) -> Vec<u32> { self.items }
 fn len(&self) -> usize { self.items.len() }
+}
+struct View<'a> { slice: &'a [u8] }
+impl<'a> View<'a> {
+fn slice(&self) -> &'a [u8] { self.slice }
 }
 struct Table { values: Vec<u32> }
 impl Table {
@@ -430,15 +435,35 @@ fn put(&mut self, at: usize, value: u32) { self.values[at] = value; }
         .expect("items is an accessor");
     assert_eq!(items.ops.len(), 1);
     assert_eq!(items.ops[0].field_name, "items");
-    assert!(items.ops[0].is_lent_or_written);
+    assert!(items.ops[0].is_shared_borrow);
+    assert!(!items.ops[0].is_lent_or_written);
     assert!(!items.ops[0].is_write);
+
+    let items_mut = body(&summary, "items_mut")
+        .accessor_candidate
+        .as_ref()
+        .expect("items_mut is an accessor");
+    assert_eq!(items_mut.ops.len(), 1);
+    assert_eq!(items_mut.ops[0].field_name, "items");
+    assert!(items_mut.ops[0].is_lent_or_written);
+    assert!(!items_mut.ops[0].is_shared_borrow);
+    assert!(!items_mut.ops[0].is_write);
 
     let head = body(&summary, "head")
         .accessor_candidate
         .as_ref()
         .expect("head is an accessor");
     assert!(!head.ops[0].is_lent_or_written);
+    assert!(!head.ops[0].is_shared_borrow);
     assert!(!head.ops[0].is_write);
+
+    let slice = body(&summary, "slice")
+        .accessor_candidate
+        .as_ref()
+        .expect("slice is an accessor");
+    assert!(!slice.ops[0].is_lent_or_written);
+    assert!(!slice.ops[0].is_shared_borrow);
+    assert!(!slice.ops[0].is_write);
 
     let set = body(&summary, "set_head")
         .accessor_candidate
@@ -462,8 +487,8 @@ fn put(&mut self, at: usize, value: u32) { self.values[at] = value; }
         .as_ref()
         .expect("value reads");
     assert!(
-        !value.ops[0].is_lent_or_written,
-        "reading through an index copies"
+        value.returns_copies,
+        "returning a non-pointing value copies even when indexing"
     );
     assert!(!value.ops[0].is_write);
 

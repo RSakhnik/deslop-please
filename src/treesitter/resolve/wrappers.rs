@@ -180,11 +180,17 @@ impl Resolver {
                         .field_type_exprs
                         .get(&field)
                         .is_some_and(|ty| is_reference_field(summary.language, ty));
-                    if candidate.takes_self_by_value {
+                    let lent_op = op.is_lent_or_written
+                        || (op.is_shared_borrow
+                            && !self.field_copies(
+                                field,
+                                crate::treesitter::summary::AccessMode::SharedBorrow,
+                            ));
+                    if candidate.takes_self_by_value || candidate.returns_copies {
                         if !lent.contains(&field) && !copied.contains(&field) {
                             copied.push(field);
                         }
-                    } else if op.is_lent_or_written || implicit_object_ref {
+                    } else if lent_op || implicit_object_ref {
                         if !lent.contains(&field) {
                             lent.push(field);
                         }

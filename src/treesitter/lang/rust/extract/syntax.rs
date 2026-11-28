@@ -272,13 +272,18 @@ impl Extractor<'_> {
             }
             "pointer_type" => self.type_expr(node.child_by_field_name("type")?),
             "qualified_type" => self.type_expr(node.child_by_field_name("alias")?),
-            "array_type" => Some(TypeExpr {
+            "array_type" | "slice_type" => Some(TypeExpr {
                 path: Vec::new(),
-                args: vec![self.type_expr(node.child_by_field_name("element")?)?],
+                args: vec![
+                    self.type_expr(
+                        node.child_by_field_name("element")
+                            .or_else(|| node.named_child(0))?,
+                    )?,
+                ],
                 is_shared_ref: false,
                 is_mut_ref: false,
             }),
-            "tuple_type" | "function_type" => {
+            "tuple_type" | "parameters" => {
                 let mut args = Vec::new();
                 let mut cursor = node.walk();
                 let children: Vec<Node<'_>> = node.named_children(&mut cursor).collect();
@@ -298,6 +303,29 @@ impl Extractor<'_> {
                     is_mut_ref: false,
                 })
             }
+            "function_type" => {
+                let mut args = Vec::new();
+                let mut cursor = node.walk();
+                let children: Vec<Node<'_>> = node.named_children(&mut cursor).collect();
+                for child in children {
+                    let ty = child
+                        .child_by_field_name("type")
+                        .and_then(|ty| self.type_expr(ty))
+                        .or_else(|| self.type_expr(child));
+                    if let Some(ty) = ty {
+                        args.push(ty);
+                    }
+                }
+                Some(TypeExpr {
+                    path: vec!["fn".to_owned()],
+                    args,
+                    is_shared_ref: false,
+                    is_mut_ref: false,
+                })
+            }
+            "higher_ranked_trait_bound" => node
+                .child_by_field_name("type")
+                .and_then(|ty| self.type_expr(ty)),
             "unit_type" | "never_type" => Some(TypeExpr::from_path(Vec::new())),
             "abstract_type" | "dynamic_type" => self.type_expr(node.child_by_field_name("trait")?),
             "bounded_type" => {
@@ -428,6 +456,11 @@ fn place_step(node: Node<'_>) -> Option<Node<'_>> {
 /// Methods that only copy their receiver out.
 const COPIES_OUT: [&str; 5] = ["clone", "cloned", "copied", "to_owned", "load"];
 
+/// Methods that borrow their receiver to read.
+const BORROWS: [&str; 8] = [
+    "as_bytes", "as_deref", "as_path", "as_ref", "as_slice", "as_str", "borrow", "deref",
+];
+
 /// Methods that change what they are called on.
 const MUTATING: [&str; 24] = [
     "append",
@@ -499,6 +532,8 @@ pub(super) const PASSES: [&str; 32] = [
 pub(super) fn method_mode(method: &str, no_args: bool) -> AccessMode {
     if COPIES_OUT.contains(&method) || (method == "get" && no_args) {
         AccessMode::CopyOrRead
+    } else if BORROWS.contains(&method) {
+        AccessMode::SharedBorrow
     } else if MUTATING.contains(&method) {
         AccessMode::Work
     } else {
@@ -542,48 +577,53 @@ pub(super) fn is_expression(node: Node<'_>) -> bool {
         || matches!(node.kind(), "identifier" | "scoped_identifier" | "block")
 }
 
+/// Whether a function's return type points into `self` (or is omitted, so it
+/// returns `()`): references, lifetimes, raw pointers, `impl`, `Ref`, `RefMut`,
+/// or any `*Guard`.
+pub(super) fn return_points(node: Node<'_>, source: &str, offset: usize) -> bool {
+    let Some(root) = node.child_by_field_name("return_type") else {
+        return true;
+    };
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let hit = match node.kind() {
+            "reference_type" | "pointer_type" | "lifetime" | "abstract_type" => true,
+            "type_identifier" => {
+                let range = node.byte_range();
+                let name = source
+                    .get(offset + range.start..offset + range.end)
+                    .unwrap_or("");
+                matches!(name, "Ref" | "RefMut") || name.ends_with("Guard")
+            }
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+    false
+}
+
 /// Whether a function's return type lends something its caller can write:
 /// `&mut`, `*mut`/`*const`, `impl`, `*Mut`, or a lock guard other than a read guard.
 pub(super) fn return_lends_to_write(node: Node<'_>, source: &str, offset: usize) -> bool {
-    node.child_by_field_name("return_type")
-        .is_some_and(|ret| return_type_matches(ret, source, offset, true))
-}
-
-/// Whether a function's return type points into `self`:
-/// `&`, `*`, `impl`, `Ref`, `RefMut`, or `*Guard`.
-pub(super) fn return_points(node: Node<'_>, source: &str, offset: usize) -> bool {
-    node.child_by_field_name("return_type")
-        .is_some_and(|ret| return_type_matches(ret, source, offset, false))
-}
-
-fn return_type_matches(root: Node<'_>, source: &str, offset: usize, write_only: bool) -> bool {
+    let Some(root) = node.child_by_field_name("return_type") else {
+        return false;
+    };
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
-        let hit = if write_only {
-            match node.kind() {
-                "mutable_specifier" | "pointer_type" | "abstract_type" => true,
-                "type_identifier" => {
-                    let range = node.byte_range();
-                    let name = source
-                        .get(offset + range.start..offset + range.end)
-                        .unwrap_or("");
-                    name.ends_with("Mut")
-                        || (name.ends_with("Guard") && !name.ends_with("ReadGuard"))
-                }
-                _ => false,
+        let hit = match node.kind() {
+            "mutable_specifier" | "pointer_type" | "abstract_type" => true,
+            "type_identifier" => {
+                let range = node.byte_range();
+                let name = source
+                    .get(offset + range.start..offset + range.end)
+                    .unwrap_or("");
+                name.ends_with("Mut") || (name.ends_with("Guard") && !name.ends_with("ReadGuard"))
             }
-        } else {
-            match node.kind() {
-                "reference_type" | "pointer_type" | "abstract_type" | "lifetime" => true,
-                "type_identifier" => {
-                    let range = node.byte_range();
-                    let name = source
-                        .get(offset + range.start..offset + range.end)
-                        .unwrap_or("");
-                    name == "Ref" || name == "RefMut" || name.ends_with("Guard")
-                }
-                _ => false,
-            }
+            _ => false,
         };
         if hit {
             return true;

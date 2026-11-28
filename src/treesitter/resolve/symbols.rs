@@ -433,13 +433,18 @@ impl Resolver {
                     continue;
                 };
                 let module = self.scope_of(index, &decl.scope);
+                let self_type = self.items[item.index()]
+                    .parent
+                    .filter(|&parent| self.items[parent.index()].kind == ItemKind::Type);
                 match decl.kind {
                     ItemKind::Field => {
                         let Some(ty) = &decl.type_annotation else {
                             continue;
                         };
                         self.field_type_exprs.insert(item, ty.clone());
-                        if let Some(target) = self.resolve_type_expr(module, ty) {
+                        if let Some(target) =
+                            self.resolve_type_expr_with_self(module, ty, self_type)
+                        {
                             self.field_types.insert(item, target);
                         }
                     }
@@ -451,7 +456,9 @@ impl Resolver {
                         else {
                             continue;
                         };
-                        if let Some(target) = self.resolve_type_expr(module, ty) {
+                        if let Some(target) =
+                            self.resolve_type_expr_with_self(module, ty, self_type)
+                        {
                             self.return_types.insert(item, target);
                         }
                     }
@@ -476,9 +483,23 @@ impl Resolver {
     /// Resolve a declared type to the workspace type it holds, peeling the
     /// containers that only wrap a value.
     pub(super) fn resolve_type_expr(&self, module: NodeId, ty: &TypeExpr) -> Option<ItemId> {
+        self.resolve_type_expr_with_self(module, ty, None)
+    }
+
+    /// Resolve a declared type, substituting `Self` with `self_type` when inside
+    /// a type or `impl` block.
+    pub(super) fn resolve_type_expr_with_self(
+        &self,
+        module: NodeId,
+        ty: &TypeExpr,
+        self_type: Option<ItemId>,
+    ) -> Option<ItemId> {
         let peeled = peel_holder(ty);
-        if peeled.path.is_empty() || peeled.path.last().map(String::as_str) == Some("Self") {
+        if peeled.path.is_empty() {
             return None;
+        }
+        if peeled.path.last().map(String::as_str) == Some("Self") {
+            return self_type;
         }
         let item = self.resolve_path(module, &peeled.path)?;
         (self.items[item.index()].kind == ItemKind::Type).then_some(item)

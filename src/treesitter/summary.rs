@@ -207,8 +207,11 @@ pub struct ForwardingCandidate {
 #[derive(Debug, Clone)]
 pub struct AccessorFieldOp {
     pub field_name: String,
-    /// True if written/mutably-lent/returned-by-reference; false if copied value.
+    /// True if written/mutably-lent/method-called; false if only copied or shared-borrowed.
     pub is_lent_or_written: bool,
+    /// True if the body took a shared borrow (`&self.field`, `self.field.as_slice()`);
+    /// resolved against plain-data field types in `wrappers` so plain borrows count as copies.
+    pub is_shared_borrow: bool,
     /// True if overwritten (`self.x = val`).
     pub is_write: bool,
 }
@@ -218,6 +221,9 @@ pub struct AccessorCandidate {
     pub ops: Vec<AccessorFieldOp>,
     /// True if the method takes `self` by value (giving or taking fields whole).
     pub takes_self_by_value: bool,
+    /// True if the method takes `&self`, returns a type that points nowhere,
+    /// and neither writes nor calls a parameter (e.g. `fn get(&self, i: usize) -> u32 { self.v[i] }`).
+    pub returns_copies: bool,
     /// True if the body overwrites through interior mutability, calls a
     /// parameter, or returns a mutable borrow, guard, or raw pointer.
     pub lends_to_write: bool,

@@ -307,7 +307,7 @@ impl Extractor<'_> {
             return;
         }
         let assigned = self.is_assigned(node);
-        let lent = assigned || self.borrow_kind(node).is_some();
+        let mode = self.access_mode(node);
         let op = self
             .ops
             .entry(holder)
@@ -316,10 +316,15 @@ impl Extractor<'_> {
             .or_insert(AccessorFieldOp {
                 field_name: member.to_owned(),
                 is_lent_or_written: false,
+                is_shared_borrow: false,
                 is_write: false,
             });
         op.is_write |= assigned;
-        op.is_lent_or_written |= lent;
+        match mode {
+            AccessMode::CopyOrRead => {}
+            AccessMode::SharedBorrow => op.is_shared_borrow = true,
+            AccessMode::MethodCall | AccessMode::Work => op.is_lent_or_written = true,
+        }
     }
 
     fn mark_write_lend(&mut self, node: Node<'_>, receiver: &ReceiverExpr) {
@@ -342,6 +347,7 @@ impl Extractor<'_> {
                 .or_insert(AccessorFieldOp {
                     field_name: field.clone(),
                     is_lent_or_written: false,
+                    is_shared_borrow: false,
                     is_write: false,
                 });
             op.is_write = true;
@@ -499,23 +505,24 @@ impl Extractor<'_> {
             let takes_self = self.takes_self.get(&id).copied().unwrap_or(false);
             let takes_self_by_value = self.self_by_value.get(&id).copied().unwrap_or(false);
             let computes = self.computes.contains(&id);
-            let ret_write_lend = return_lends_to_write(node, self.source, self.offset);
             let ret_points = return_points(node, self.source, self.offset);
+            let ret_write_lend = return_lends_to_write(node, self.source, self.offset);
             let lends_to_write = self.lends_to_write.contains(&id) || ret_write_lend;
-            let mut ops: Vec<AccessorFieldOp> = self
+            let ops: Vec<AccessorFieldOp> = self
                 .ops
                 .get(&id)
                 .map(|ops| ops.values().cloned().collect())
                 .unwrap_or_default();
-            if ret_points || ret_write_lend {
-                for op in &mut ops {
-                    op.is_lent_or_written = true;
-                }
-            }
+            let any_write = ops.iter().any(|op| op.is_write);
+            let returns_copies = self.summary.decls[id.0 as usize].self_is_shared_ref
+                && !ret_points
+                && !any_write
+                && !lends_to_write;
             let accessor =
                 (takes_self && !computes && !ops.is_empty()).then_some(AccessorCandidate {
                     ops,
                     takes_self_by_value,
+                    returns_copies,
                     lends_to_write,
                 });
             let forwarding = node

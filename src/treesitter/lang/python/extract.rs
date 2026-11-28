@@ -1032,6 +1032,7 @@ impl<'a, 't> Extractor<'a, 't> {
                 ops.push(AccessorFieldOp {
                     field_name: op.field.clone(),
                     is_lent_or_written: lent,
+                    is_shared_borrow: false,
                     is_write: op.write,
                 });
             }
@@ -1039,6 +1040,7 @@ impl<'a, 't> Extractor<'a, 't> {
         Some(AccessorCandidate {
             ops,
             takes_self_by_value: false,
+            returns_copies: false,
             lends_to_write: false,
         })
     }
