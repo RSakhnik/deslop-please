@@ -2,9 +2,9 @@
 //!
 //! Every predicate is evaluated twice: once for a normal (non-test) build and
 //! once for a test build. A module that only the test build compiles is test
-//! code; a module no build compiles is skipped entirely. Unknown predicates are
-//! assumed to hold so that code gated by a build script's `--cfg` is still
-//! seen.
+//! code; a module no build compiles is skipped entirely. Custom `--cfg` flags
+//! are read from `CARGO_ENCODED_RUSTFLAGS` / `RUSTFLAGS`, and unknown
+//! predicates evaluate to false (matching `rustc` and `rust-analyzer`).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,7 +125,8 @@ impl Attr {
     }
 }
 
-/// What `#[cfg(..)]` and `#[cfg_attr(..)]` see: the target and enabled features.
+/// What `#[cfg(..)]` and `#[cfg_attr(..)]` see: the target, enabled features,
+/// and any custom `--cfg` flags from `CARGO_ENCODED_RUSTFLAGS` / `RUSTFLAGS`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CfgContext {
     pub target_os: String,
@@ -134,12 +135,16 @@ pub(crate) struct CfgContext {
     pub target_pointer_width: String,
     pub target_vendor: String,
     pub target_endian: String,
+    pub target_env: String,
     pub features: BTreeSet<String>,
+    pub custom_cfgs: BTreeSet<String>,
+    pub custom_values: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl CfgContext {
     pub(crate) fn new(cargo: &Configuration, features: BTreeSet<String>) -> CfgContext {
-        let (arch, vendor, width, endian) = target_details(cargo);
+        let (arch, vendor, width, endian, env) = target_details(cargo);
+        let (custom_cfgs, custom_values) = rustflags_cfgs();
         CfgContext {
             target_os: cargo.target_os().to_owned(),
             target_family: cargo.target_family().to_owned(),
@@ -147,7 +152,10 @@ impl CfgContext {
             target_pointer_width: width,
             target_vendor: vendor,
             target_endian: endian,
+            target_env: env,
             features,
+            custom_cfgs,
+            custom_values,
         }
     }
 
@@ -159,8 +167,7 @@ impl CfgContext {
             "windows" => Cfg::from_bool(self.target_family == "windows"),
             "debug_assertions" | "target_thread_local" | "target_has_atomic" => Cfg::ALWAYS,
             "miri" | "clippy" | "docsrs" | "doc" | "doctest" | "rust_analyzer" => Cfg::NEVER,
-            // A cfg a build script sets, or an unknown one: assume it holds.
-            _ => Cfg::ALWAYS,
+            _ => Cfg::from_bool(self.custom_cfgs.contains(name)),
         }
     }
 
@@ -174,9 +181,14 @@ impl CfgContext {
             "target_pointer_width" => Cfg::from_bool(self.target_pointer_width == value),
             "target_vendor" => Cfg::from_bool(self.target_vendor == value),
             "target_endian" => Cfg::from_bool(self.target_endian == value),
+            "target_env" => Cfg::from_bool(self.target_env == value),
             "panic" => Cfg::from_bool(value == "unwind"),
-            "target_feature" => Cfg::ALWAYS,
-            _ => Cfg::ALWAYS,
+            "target_feature" | "target_has_atomic" => Cfg::ALWAYS,
+            _ => Cfg::from_bool(
+                self.custom_values
+                    .get(name)
+                    .is_some_and(|values| values.contains(value)),
+            ),
         }
     }
 
@@ -278,6 +290,27 @@ pub(crate) fn path_of(attrs: &[Attr], ctx: &CfgContext) -> Option<String> {
         }
     }
     None
+}
+
+/// The inner attributes (`#![..]`) at the top of a file or inline module body.
+pub(crate) fn inner_attributes_of(node: tree_sitter::Node<'_>, source: &[u8]) -> Vec<Attr> {
+    let mut attributes = Vec::new();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "inner_attribute_item" => {
+                if let Some(inner) = child.named_child(0)
+                    && let Ok(text) = inner.utf8_text(source)
+                    && let Some(attr) = Attr::parse(text)
+                {
+                    attributes.push(attr);
+                }
+            }
+            "line_comment" | "block_comment" => {}
+            _ => break,
+        }
+    }
+    attributes
 }
 
 /// The attributes written before `node`, comments aside, in source order.
@@ -430,8 +463,8 @@ impl<'a> Predicates<'a> {
     }
 }
 
-/// The best guesses for a target's architecture, vendor, pointer width and endianness.
-fn target_details(cargo: &Configuration) -> (String, String, String, String) {
+/// The best guesses for a target's architecture, vendor, pointer width, endianness, and env.
+fn target_details(cargo: &Configuration) -> (String, String, String, String, String) {
     let triple = cargo.target_triple().unwrap_or("").to_ascii_lowercase();
     let parts: Vec<&str> = triple.split('-').collect();
     let arch = parts
@@ -460,7 +493,74 @@ fn target_details(cargo: &Configuration) -> (String, String, String, String) {
     } else {
         "little"
     };
-    (arch, vendor, width.to_owned(), endian.to_owned())
+    let env = if triple.contains("musl") {
+        "musl"
+    } else if triple.contains("msvc") {
+        "msvc"
+    } else if triple.contains("gnu") {
+        "gnu"
+    } else if cargo.target_os() == "windows" {
+        "msvc"
+    } else if cargo.target_os() == "linux" {
+        "gnu"
+    } else {
+        ""
+    };
+    (
+        arch,
+        vendor,
+        width.to_owned(),
+        endian.to_owned(),
+        env.to_owned(),
+    )
+}
+
+/// Custom `--cfg` flags from `CARGO_ENCODED_RUSTFLAGS` (takes precedence) or `RUSTFLAGS`.
+fn rustflags_cfgs() -> (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>) {
+    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS")
+        && !encoded.is_empty()
+    {
+        let args: Vec<&str> = encoded.split('\x1f').collect();
+        return parse_rustflags_cfgs(&args);
+    }
+    if let Ok(flags) = std::env::var("RUSTFLAGS")
+        && !flags.is_empty()
+    {
+        let args: Vec<&str> = flags.split_whitespace().collect();
+        return parse_rustflags_cfgs(&args);
+    }
+    (BTreeSet::new(), BTreeMap::new())
+}
+
+fn parse_rustflags_cfgs(args: &[&str]) -> (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>) {
+    let mut keys = BTreeSet::new();
+    let mut values: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut index = 0;
+    while index < args.len() {
+        let spec = if args[index] == "--cfg" {
+            index += 1;
+            args.get(index).copied()
+        } else {
+            args[index].strip_prefix("--cfg=")
+        };
+        if let Some(spec) = spec {
+            let spec = spec.trim();
+            if let Some((key, val)) = spec.split_once('=') {
+                let key = key.trim();
+                let val = unquote(val.trim());
+                if !key.is_empty() {
+                    values
+                        .entry(key.to_owned())
+                        .or_default()
+                        .insert(val.to_owned());
+                }
+            } else if !spec.is_empty() {
+                keys.insert(spec.to_owned());
+            }
+        }
+        index += 1;
+    }
+    (keys, values)
 }
 
 /// Strip the quotes of a string literal, including raw strings.
@@ -712,10 +812,26 @@ mod tests {
                 test: false
             }
         );
-        assert_eq!(cfg_of("cfg(unknown_cfg)"), Cfg::ALWAYS);
+        assert_eq!(cfg_of("cfg(unknown_cfg)"), Cfg::NEVER);
         assert_eq!(cfg_of("cfg(miri)"), Cfg::NEVER);
         assert_eq!(cfg_of("cfg(not(miri))"), Cfg::ALWAYS);
         assert_eq!(cfg_of("cfg(test"), Cfg::ALWAYS);
+
+        let (keys, values) = parse_rustflags_cfgs(&[
+            "--cfg",
+            "shuttle",
+            "--cfg=mode=\"fast\"",
+            "-C",
+            "opt-level=2",
+        ]);
+        let mut custom = linux(&[]);
+        custom.custom_cfgs = keys;
+        custom.custom_values = values;
+        assert_eq!(custom.eval("shuttle"), Cfg::ALWAYS);
+        assert_eq!(custom.eval("all(test, shuttle)"), Cfg::FOR_TESTS);
+        assert_eq!(custom.eval("mode = \"fast\""), Cfg::ALWAYS);
+        assert_eq!(custom.eval("mode = \"slow\""), Cfg::NEVER);
+        assert_eq!(custom.eval("other"), Cfg::NEVER);
     }
 
     #[test]

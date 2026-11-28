@@ -7,6 +7,9 @@
 ;; (`Query`'s `ScopeIndex`), so the same captures serve modules, items inside
 ;; items, and expressions inside bodies alike.
 
+;; -------------------------------------------------------------- attributes
+(attribute_item) @attr
+
 ;; ----------------------------------------------------------------- scopes
 ;; An inline module's body is its own module scope; `mod foo;` is discovered
 ;; from the filesystem instead.
@@ -36,6 +39,10 @@
 
 ;; ----------------------------------------------------------------- locals
 (let_declaration) @local
+(let_condition) @local
+(for_expression) @local
+(match_arm) @local
+(closure_parameters) @local
 
 ;; ------------------------------------------------------------- references
 (type_identifier) @ref.type

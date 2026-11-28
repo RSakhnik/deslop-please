@@ -417,6 +417,7 @@ impl<'a> Builder<'a> {
                 trait_impl: false,
                 takes_self: false,
                 holds_nothing: false,
+                may_escape: false,
             });
             return Some(id);
         }
@@ -437,6 +438,7 @@ impl<'a> Builder<'a> {
             trait_impl,
             takes_self: false,
             holds_nothing: false,
+            may_escape: false,
         });
         if symbol.is_function() {
             self.functions.insert(id);

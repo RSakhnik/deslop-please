@@ -7,13 +7,37 @@ use tree_sitter::Node;
 
 use crate::treesitter::summary::{
     AccessMode, AccessorCandidate, AccessorFieldOp, CalleeExpr, ForwardingCandidate,
-    FunctionBodySummary, LocalBinding, LocalDeclId, RawRef, RawRefKind, ReceiverExpr,
+    FunctionBodySummary, InitExpr, LocalBinding, LocalDeclId, RawRef, RawRefKind, ReceiverExpr,
+    TypeExpr,
 };
 
 use super::syntax::{
     OVERWRITES, PASSES, is_expression, return_lends_to_write, return_points, unwrap_argument,
 };
 use super::{Extractor, Nodes, RefSite, parse_rust};
+
+/// Standard Rust collection, Option, Result, and Iterator combinators whose
+/// single-argument closure receives the receiver's peeled inner/element type.
+const CLOSURE_COMBINATORS: &[&str] = &[
+    "all",
+    "and_then",
+    "any",
+    "filter",
+    "filter_map",
+    "find",
+    "find_map",
+    "flat_map",
+    "for_each",
+    "inspect",
+    "is_ok_and",
+    "is_some_and",
+    "map",
+    "map_or",
+    "map_or_else",
+    "position",
+    "retain",
+    "retain_mut",
+];
 
 impl Extractor<'_> {
     // ----------------------------------------------------------- references
@@ -307,7 +331,7 @@ impl Extractor<'_> {
             return;
         }
         let assigned = self.is_assigned(node);
-        let lent = assigned || self.borrow_kind(node).is_some();
+        let mode = self.access_mode(node);
         let op = self
             .ops
             .entry(holder)
@@ -316,10 +340,15 @@ impl Extractor<'_> {
             .or_insert(AccessorFieldOp {
                 field_name: member.to_owned(),
                 is_lent_or_written: false,
+                is_shared_borrow: false,
                 is_write: false,
             });
         op.is_write |= assigned;
-        op.is_lent_or_written |= lent;
+        match mode {
+            AccessMode::CopyOrRead => {}
+            AccessMode::SharedBorrow => op.is_shared_borrow = true,
+            AccessMode::MethodCall | AccessMode::Work => op.is_lent_or_written = true,
+        }
     }
 
     fn mark_write_lend(&mut self, node: Node<'_>, receiver: &ReceiverExpr) {
@@ -342,6 +371,7 @@ impl Extractor<'_> {
                 .or_insert(AccessorFieldOp {
                     field_name: field.clone(),
                     is_lent_or_written: false,
+                    is_shared_borrow: false,
                     is_write: false,
                 });
             op.is_write = true;
@@ -362,30 +392,226 @@ impl Extractor<'_> {
             let Some(holder) = self.scope.holder_at(at) else {
                 continue;
             };
-            let Some(pattern) = node.child_by_field_name("pattern") else {
-                continue;
-            };
-            let names = self.pattern_names(pattern);
-            self.local_names
-                .entry(holder)
-                .or_default()
-                .extend(names.iter().cloned());
-            if names.len() != 1
-                || !matches!(pattern.kind(), "identifier" | "mut_pattern" | "ref_pattern")
-            {
-                continue;
+            match node.kind() {
+                "let_declaration" => {
+                    let Some(pattern) = node.child_by_field_name("pattern") else {
+                        continue;
+                    };
+                    let declared_type = node
+                        .child_by_field_name("type")
+                        .and_then(|ty| self.type_expr(ty));
+                    let value = node.child_by_field_name("value");
+                    self.bind_pattern(holder, pattern, declared_type, value);
+                }
+                "let_condition" => {
+                    let Some(pattern) = node.child_by_field_name("pattern") else {
+                        continue;
+                    };
+                    let value = node.child_by_field_name("value");
+                    self.bind_pattern(holder, pattern, None, value);
+                }
+                "for_expression" => {
+                    let Some(pattern) = node.child_by_field_name("pattern") else {
+                        continue;
+                    };
+                    let value = node.child_by_field_name("value");
+                    self.bind_pattern(holder, pattern, None, value);
+                }
+                "match_arm" => {
+                    let Some(pattern) = node.child_by_field_name("pattern") else {
+                        continue;
+                    };
+                    let match_value = node
+                        .parent()
+                        .and_then(|block| block.parent())
+                        .filter(|expr| expr.kind() == "match_expression")
+                        .and_then(|expr| expr.child_by_field_name("value"));
+                    self.bind_match_pattern(holder, pattern, match_value);
+                }
+                "closure_parameters" => {
+                    let combinator_receiver = self.closure_combinator_receiver(node);
+                    let mut cursor = node.walk();
+                    let children: Vec<Node<'_>> = node.named_children(&mut cursor).collect();
+                    let single = children.len() == 1;
+                    for child in children {
+                        if child.kind() == "parameter" {
+                            let Some(pattern) = child.child_by_field_name("pattern") else {
+                                continue;
+                            };
+                            let declared_type = child
+                                .child_by_field_name("type")
+                                .and_then(|ty| self.type_expr(ty));
+                            let value = declared_type
+                                .is_none()
+                                .then_some(combinator_receiver)
+                                .flatten()
+                                .filter(|_| single);
+                            self.bind_pattern(holder, pattern, declared_type, value);
+                        } else if single {
+                            self.bind_pattern(holder, child, None, combinator_receiver);
+                        }
+                    }
+                }
+                _ => {}
             }
-            let declared_type = node
-                .child_by_field_name("type")
-                .and_then(|ty| self.type_expr(ty));
-            let init = node
-                .child_by_field_name("value")
-                .and_then(|value| self.init_expr(value));
-            self.locals.entry(holder).or_default().push(LocalBinding {
-                name: names[0].clone(),
-                declared_type,
-                init,
-            });
+        }
+    }
+
+    /// When `params` belongs to a closure passed directly to a standard
+    /// collection/Option/Result/Iterator combinator (`v.retain_mut(|x| ..)`),
+    /// returns the receiver expression (`v`) so `x` gets its peeled element type.
+    fn closure_combinator_receiver<'t>(&self, params: Node<'t>) -> Option<Node<'t>> {
+        let closure = params
+            .parent()
+            .filter(|n| n.kind() == "closure_expression")?;
+        let arguments = closure.parent().filter(|n| n.kind() == "arguments")?;
+        let call = arguments
+            .parent()
+            .filter(|n| n.kind() == "call_expression")?;
+        let function = call
+            .child_by_field_name("function")
+            .filter(|n| n.kind() == "field_expression")?;
+        let method = self.text(function.child_by_field_name("field")?);
+        CLOSURE_COMBINATORS
+            .contains(&method)
+            .then(|| function.child_by_field_name("value"))
+            .flatten()
+    }
+
+    fn bind_match_pattern(
+        &mut self,
+        holder: LocalDeclId,
+        pattern: Node<'_>,
+        match_value: Option<Node<'_>>,
+    ) {
+        let mut cursor = pattern.walk();
+        let children: Vec<Node<'_>> = pattern.named_children(&mut cursor).collect();
+        for child in children {
+            if matches!(
+                child.kind(),
+                "tuple_struct_pattern" | "or_pattern" | "mut_pattern" | "ref_pattern"
+            ) {
+                self.bind_pattern(holder, child, None, match_value);
+            }
+        }
+    }
+
+    fn bind_pattern(
+        &mut self,
+        holder: LocalDeclId,
+        pattern: Node<'_>,
+        declared_type: Option<TypeExpr>,
+        value: Option<Node<'_>>,
+    ) {
+        match pattern.kind() {
+            "identifier" | "mut_pattern" | "ref_pattern" | "reference_pattern" => {
+                let names = self.pattern_names(pattern);
+                self.local_names
+                    .entry(holder)
+                    .or_default()
+                    .extend(names.iter().cloned());
+                if names.len() == 1 {
+                    let init = value.and_then(|value| self.init_expr(value));
+                    if declared_type.is_some() || init.is_some() {
+                        self.locals.entry(holder).or_default().push(LocalBinding {
+                            name: names[0].clone(),
+                            declared_type,
+                            init,
+                        });
+                    }
+                }
+            }
+            "tuple_struct_pattern" => {
+                let Some(type_node) = pattern
+                    .child_by_field_name("type")
+                    .or_else(|| pattern.named_child(0))
+                else {
+                    return;
+                };
+                let path = self.expr_path(type_node);
+                let mut cursor = pattern.walk();
+                let args: Vec<Node<'_>> = pattern
+                    .named_children(&mut cursor)
+                    .filter(|child| *child != type_node)
+                    .collect();
+                let is_wrapper = matches!(path.last().map(String::as_str), Some("Some" | "Ok"));
+                for (index, arg) in args.into_iter().enumerate() {
+                    let names = self.pattern_names(arg);
+                    self.local_names
+                        .entry(holder)
+                        .or_default()
+                        .extend(names.iter().cloned());
+                    if names.len() != 1
+                        || !matches!(
+                            arg.kind(),
+                            "identifier" | "mut_pattern" | "ref_pattern" | "reference_pattern"
+                        )
+                    {
+                        continue;
+                    }
+                    let init = if is_wrapper && index == 0 {
+                        value.and_then(|value| self.init_expr(value))
+                    } else if !path.is_empty() {
+                        Some(InitExpr::VariantPayload {
+                            path: path.clone(),
+                            index,
+                        })
+                    } else {
+                        None
+                    };
+                    if init.is_some() {
+                        self.locals.entry(holder).or_default().push(LocalBinding {
+                            name: names[0].clone(),
+                            declared_type: None,
+                            init,
+                        });
+                    }
+                }
+            }
+            "tuple_pattern" => {
+                let mut cursor = pattern.walk();
+                let elems: Vec<Node<'_>> = pattern.named_children(&mut cursor).collect();
+                let callee = value
+                    .and_then(|v| self.init_expr(v))
+                    .and_then(|init| match init {
+                        InitExpr::Call(callee) => Some(callee),
+                        _ => None,
+                    });
+                for (index, elem) in elems.into_iter().enumerate() {
+                    let names = self.pattern_names(elem);
+                    self.local_names
+                        .entry(holder)
+                        .or_default()
+                        .extend(names.iter().cloned());
+                    if names.len() == 1
+                        && matches!(
+                            elem.kind(),
+                            "identifier" | "mut_pattern" | "ref_pattern" | "reference_pattern"
+                        )
+                        && let Some(callee) = &callee
+                    {
+                        self.locals.entry(holder).or_default().push(LocalBinding {
+                            name: names[0].clone(),
+                            declared_type: None,
+                            init: Some(InitExpr::TupleElement {
+                                callee: callee.clone(),
+                                index,
+                            }),
+                        });
+                    }
+                }
+            }
+            "or_pattern" => {
+                let mut cursor = pattern.walk();
+                let branches: Vec<Node<'_>> = pattern.named_children(&mut cursor).collect();
+                for branch in branches {
+                    self.bind_pattern(holder, branch, None, value);
+                }
+            }
+            _ => {
+                let names = self.pattern_names(pattern);
+                self.local_names.entry(holder).or_default().extend(names);
+            }
         }
     }
 
@@ -410,6 +636,9 @@ impl Extractor<'_> {
         let mut markers = markers.to_vec();
         markers.sort_by_key(|node| node.start_byte());
         for node in markers {
+            if self.scope.is_skipped_at(node.start_byte() + self.offset) {
+                continue;
+            }
             match node.kind() {
                 "binary_expression"
                 | "compound_assignment_expr"
@@ -499,23 +728,24 @@ impl Extractor<'_> {
             let takes_self = self.takes_self.get(&id).copied().unwrap_or(false);
             let takes_self_by_value = self.self_by_value.get(&id).copied().unwrap_or(false);
             let computes = self.computes.contains(&id);
-            let ret_write_lend = return_lends_to_write(node, self.source, self.offset);
             let ret_points = return_points(node, self.source, self.offset);
+            let ret_write_lend = return_lends_to_write(node, self.source, self.offset);
             let lends_to_write = self.lends_to_write.contains(&id) || ret_write_lend;
-            let mut ops: Vec<AccessorFieldOp> = self
+            let ops: Vec<AccessorFieldOp> = self
                 .ops
                 .get(&id)
                 .map(|ops| ops.values().cloned().collect())
                 .unwrap_or_default();
-            if ret_points || ret_write_lend {
-                for op in &mut ops {
-                    op.is_lent_or_written = true;
-                }
-            }
+            let any_write = ops.iter().any(|op| op.is_write);
+            let returns_copies = self.summary.decls[id.0 as usize].self_is_shared_ref
+                && !ret_points
+                && !any_write
+                && !lends_to_write;
             let accessor =
                 (takes_self && !computes && !ops.is_empty()).then_some(AccessorCandidate {
                     ops,
                     takes_self_by_value,
+                    returns_copies,
                     lends_to_write,
                 });
             let forwarding = node

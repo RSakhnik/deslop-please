@@ -510,6 +510,15 @@ impl Walker<'_> {
         let Ok(source) = std::fs::read_to_string(&path) else {
             return;
         };
+        let Some(tree) = self.parser.parse(&source, None) else {
+            return;
+        };
+        let inner_attrs = cfg::inner_attributes_of(tree.root_node(), source.as_bytes());
+        let inner_cfg = cfg::of_attrs(&inner_attrs, &self.context);
+        if !inner_cfg.built() {
+            return;
+        }
+        let test_context = test_context || cfg::implies_test_attrs(&inner_attrs);
         self.layout.file_to_module.insert(relative.clone(), module);
         self.layout.files.push(DiscoveredFile {
             abs_path: path.clone(),
@@ -519,9 +528,6 @@ impl Walker<'_> {
             language: Language::Rust,
             is_test: test_context,
         });
-        let Some(tree) = self.parser.parse(&source, None) else {
-            return;
-        };
         self.walk_scope(tree.root_node(), module, scope, base, test_context, &source);
     }
 
@@ -555,6 +561,14 @@ impl Walker<'_> {
             let built_test = cfg.test;
             match child.child_by_field_name("body") {
                 Some(body) => {
+                    let inner_attrs = cfg::inner_attributes_of(body, source.as_bytes());
+                    let inner_cfg = cfg::of_attrs(&inner_attrs, &self.context);
+                    if !inner_cfg.built() {
+                        continue;
+                    }
+                    let inner_test = only_for_tests || cfg::implies_test_attrs(&inner_attrs);
+                    let built_normal = cfg.built() && !inner_test && !test_context;
+                    let built_test = cfg.test && inner_cfg.test;
                     let inner = self.layout.tree.child(module, NodeKind::Module, name);
                     self.record(inner, built_normal, built_test);
                     self.walk_scope(
@@ -562,7 +576,7 @@ impl Walker<'_> {
                         inner,
                         directory.join(name),
                         base.join(name),
-                        test_context,
+                        test_context || inner_test,
                         source,
                     );
                 }

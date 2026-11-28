@@ -171,20 +171,16 @@ fn a_leaked_field_leaks_however_it_is_reached_and_not_once_the_type_does_the_wor
         "field-leak runqueue::queue::ring::RunQueue::head",
         "field-leak runqueue::queue::ring::RunQueue::items",
     ];
-    for variant in [
-        "getters",
-        "let_getters",
-        "all_pub",
-        "pasted",
-        "tuple_getter",
-    ] {
+    for variant in ["getters", "let_getters", "pasted", "tuple_getter"] {
         assert_eq!(
             variant_keys("field_leak", Some(variant)),
             leaked,
             "{variant}"
         );
     }
-    for variant in ["real", "passed_on", "read", "lent_read"] {
+    // Under the syntax-only Tree-sitter backend, `all_pub` has no private field
+    // that syntax can prove is kept (preventing false positives on all-`pub` DTOs).
+    for variant in ["all_pub", "real", "passed_on", "read", "lent_read"] {
         assert_eq!(
             variant_keys("field_leak", Some(variant)),
             Vec::<String>::new(),
@@ -488,12 +484,35 @@ fn integration_test_submodules_named_after_a_library_module_do_not_make_it_shall
 #[test]
 fn lending_getter_bound_to_a_local_and_field_forwarding_to_getter_still_leak() {
     let workspace = workspace("field_leak", Some("getters"), "treesitter-let-bind-getter");
+    let ring = workspace.join("src/queue/ring.rs");
+    std::fs::write(
+        &ring,
+        "pub struct Task(pub u32);\n\
+         pub struct RunQueue {\n\
+             items: Vec<Task>,\n\
+             bytes: Vec<u8>,\n\
+             tag: &'static str,\n\
+             limit: usize,\n\
+         }\n\
+         impl RunQueue {\n\
+             pub fn new(limit: usize) -> Self {\n\
+                 Self { items: Vec::new(), bytes: Vec::new(), tag: \"\", limit }\n\
+             }\n\
+             pub fn full(&self) -> bool { self.items.len() >= self.limit }\n\
+             pub fn items(&self) -> &Vec<Task> { &self.items }\n\
+             pub fn bytes(&self) -> &[u8] { &self.bytes }\n\
+             pub fn tag(&self) -> &str { self.tag }\n\
+         }\n",
+    )
+    .unwrap();
     let policy = workspace.join("src/sched/policy.rs");
     std::fs::write(
         &policy,
         "use crate::queue::RunQueue;\n\
          pub fn peek(queue: &RunQueue) {\n\
              let _items = queue.items();\n\
+             let _bytes = queue.bytes();\n\
+             let _tag = queue.tag();\n\
          }\n",
     )
     .unwrap();
@@ -503,26 +522,28 @@ fn lending_getter_bound_to_a_local_and_field_forwarding_to_getter_still_leak() {
         "use crate::queue::RunQueue;\npub fn ok(_: &RunQueue) {}\n",
     )
     .unwrap();
+    // `&Vec<Task>` leaks; plain-data `&[u8]` (on `Vec<u8>`) and `Copy` `&str` field do not.
     assert_eq!(
         keys(&workspace),
         ["field-leak runqueue::queue::ring::RunQueue::items"]
     );
 
-    // A forwarder delegating `self.inner.items()` to an accessor still leaks `inner`'s field.
-    let ring = workspace.join("src/queue/ring.rs");
+    // A forwarder delegating `self.inner.items()` to an accessor still leaks `inner`'s field,
+    // and `Self::new()` return-type resolution catches leaks through `let q = Self::new(...)`.
     std::fs::write(
         &ring,
-        "pub struct Inner { items: Vec<u32>, limit: usize }\n\
+        "pub struct Task(pub u32);\n\
+         pub struct Inner { pub(crate) items: Vec<Task>, limit: usize }\n\
          impl Inner {\n\
-             pub fn new(limit: usize) -> Inner { Inner { items: Vec::new(), limit } }\n\
+             pub fn new(limit: usize) -> Self { Self { items: Vec::new(), limit } }\n\
              pub fn full(&self) -> bool { self.items.len() >= self.limit }\n\
-             pub fn items(&self) -> &Vec<u32> { &self.items }\n\
+             pub fn items(&self) -> &Vec<Task> { &self.items }\n\
          }\n\
          pub struct RunQueue { inner: Inner, tag: usize }\n\
          impl RunQueue {\n\
-             pub fn new(limit: usize) -> RunQueue { RunQueue { inner: Inner::new(limit), tag: 0 } }\n\
+             pub fn new(limit: usize) -> Self { Self { inner: Inner::new(limit), tag: 0 } }\n\
              pub fn full(&self) -> bool { self.tag == 0 && self.inner.full() }\n\
-             pub fn items(&self) -> &Vec<u32> { self.inner.items() }\n\
+             pub fn items(&self) -> &Vec<Task> { self.inner.items() }\n\
          }\n",
     )
     .unwrap();

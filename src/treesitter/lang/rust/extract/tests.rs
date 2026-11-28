@@ -412,10 +412,15 @@ fn accessor_candidates_track_lent_written_and_read_fields() {
 struct Wrapper { items: Vec<u32>, head: usize }
 impl Wrapper {
 fn items(&self) -> &Vec<u32> { &self.items }
+fn items_mut(&mut self) -> &mut Vec<u32> { &mut self.items }
 fn head(&self) -> usize { self.head }
 fn set_head(&mut self, head: usize) { self.head = head; }
 fn take(self) -> Vec<u32> { self.items }
 fn len(&self) -> usize { self.items.len() }
+}
+struct View<'a> { slice: &'a [u8] }
+impl<'a> View<'a> {
+fn slice(&self) -> &'a [u8] { self.slice }
 }
 struct Table { values: Vec<u32> }
 impl Table {
@@ -430,15 +435,35 @@ fn put(&mut self, at: usize, value: u32) { self.values[at] = value; }
         .expect("items is an accessor");
     assert_eq!(items.ops.len(), 1);
     assert_eq!(items.ops[0].field_name, "items");
-    assert!(items.ops[0].is_lent_or_written);
+    assert!(items.ops[0].is_shared_borrow);
+    assert!(!items.ops[0].is_lent_or_written);
     assert!(!items.ops[0].is_write);
+
+    let items_mut = body(&summary, "items_mut")
+        .accessor_candidate
+        .as_ref()
+        .expect("items_mut is an accessor");
+    assert_eq!(items_mut.ops.len(), 1);
+    assert_eq!(items_mut.ops[0].field_name, "items");
+    assert!(items_mut.ops[0].is_lent_or_written);
+    assert!(!items_mut.ops[0].is_shared_borrow);
+    assert!(!items_mut.ops[0].is_write);
 
     let head = body(&summary, "head")
         .accessor_candidate
         .as_ref()
         .expect("head is an accessor");
     assert!(!head.ops[0].is_lent_or_written);
+    assert!(!head.ops[0].is_shared_borrow);
     assert!(!head.ops[0].is_write);
+
+    let slice = body(&summary, "slice")
+        .accessor_candidate
+        .as_ref()
+        .expect("slice is an accessor");
+    assert!(!slice.ops[0].is_lent_or_written);
+    assert!(!slice.ops[0].is_shared_borrow);
+    assert!(!slice.ops[0].is_write);
 
     let set = body(&summary, "set_head")
         .accessor_candidate
@@ -462,8 +487,8 @@ fn put(&mut self, at: usize, value: u32) { self.values[at] = value; }
         .as_ref()
         .expect("value reads");
     assert!(
-        !value.ops[0].is_lent_or_written,
-        "reading through an index copies"
+        value.returns_copies,
+        "returning a non-pointing value copies even when indexing"
     );
     assert!(!value.ops[0].is_write);
 
@@ -753,4 +778,132 @@ fn a_file_reports_its_path_metadata_and_line_count() {
     assert_eq!(summary.language, Language::Rust);
     assert!(!summary.is_test);
     assert_eq!(summary.lines, 4);
+}
+
+#[test]
+fn inner_cfg_attributes_skip_inactive_files_and_mark_test_files() {
+    let skipped = extracted("#![cfg(shuttle)]\n\npub struct World { pub x: u32 }\n");
+    assert!(skipped.decls.is_empty());
+
+    let tested = extracted("#![cfg(test)]\n\npub fn helper() {}\n");
+    assert!(tested.is_test);
+    assert_eq!(tested.decls.len(), 1);
+    assert!(tested.decls[0].is_test);
+}
+
+#[test]
+fn local_structs_inside_methods_do_not_inherit_enclosing_impl_as_parent() {
+    let summary = extracted(
+        r#"
+pub struct HostOptions { pub control: u32 }
+impl HostOptions {
+    pub fn controlled(&self) {
+        struct Guard { finished: bool }
+        let _ = Guard { finished: true };
+    }
+}
+"#,
+    );
+    let guard = decl(&summary, "Guard");
+    assert_eq!(guard.parent_decl, None);
+    let finished = decl(&summary, "finished");
+    assert_eq!(finished.parent_decl, Some(guard.local_id));
+}
+
+#[test]
+fn mut_borrow_and_indexed_local_initializers_keep_their_target_expr() {
+    let summary = extracted(
+        r#"
+struct State { vcpus: Vec<Vcpu> }
+struct Vcpu { asked: bool }
+fn touch(state: &mut State, n: usize) {
+    let vcpu = &mut state.vcpus[n];
+    vcpu.asked = true;
+}
+"#,
+    );
+    let locals = &body(&summary, "touch").locals;
+    assert_eq!(locals.len(), 1);
+    assert_eq!(locals[0].name, "vcpu");
+    assert!(matches!(
+        &locals[0].init,
+        Some(InitExpr::FieldChain {
+            base: ReceiverExpr::Local(base),
+            fields,
+        }) if base == "state" && fields == &["vcpus"]
+    ));
+}
+
+#[test]
+fn cfg_attributes_skip_inactive_statements_and_expressions() {
+    let summary = extracted(
+        r#"
+struct Parts { hardware: u32 }
+impl Parts {
+    fn use_it(&self) {
+        #[cfg(shuttle)]
+        let _ = self.hardware;
+    }
+}
+"#,
+    );
+    assert!(
+        member_refs(&summary, "hardware").is_empty(),
+        "inactive #[cfg(shuttle)] statement must be skipped"
+    );
+}
+
+#[test]
+fn pattern_and_combinator_bindings_record_local_initializers() {
+    let summary = extracted(
+        r#"
+struct State { clients: Vec<Client> }
+struct Client { unsent: Vec<u8> }
+enum Order { Recorded(Client) }
+fn check(state: &mut State, order: Order) {
+    for c in &mut state.clients {
+        let _ = c.unsent.len();
+    }
+    state.clients.retain_mut(|item| item.unsent.is_empty());
+    if let Order::Recorded(rec) = order {
+        let _ = rec.unsent.len();
+    }
+}
+"#,
+    );
+    let locals = &body(&summary, "check").locals;
+    assert!(locals.iter().any(|l| l.name == "c" && l.init.is_some()));
+    assert!(locals.iter().any(|l| l.name == "item" && l.init.is_some()));
+    assert!(locals.iter().any(|l| {
+        l.name == "rec"
+            && matches!(
+                &l.init,
+                Some(InitExpr::VariantPayload { path, index: 0 }) if path == &["Order", "Recorded"]
+            )
+    }));
+}
+
+#[test]
+fn typed_self_receiver_counts_as_takes_self_for_forwarders() {
+    let summary = extracted(
+        r#"
+struct Cache;
+struct Insert<'a>(&'a Cache);
+impl<'a> Insert<'a> {
+    fn new(cache: &'a Cache) -> Self { Self(cache) }
+}
+impl Cache {
+    fn insert<'a>(self: &'a Arc<Self>) -> Insert<'a> {
+        Insert::new(self)
+    }
+}
+"#,
+    );
+    let insert = decl(&summary, "insert");
+    assert!(insert.takes_self);
+    assert!(insert.self_is_shared_ref);
+    assert!(
+        body(&summary, "insert").forwarding_candidate.is_some(),
+        "typed self receiver should still forward"
+    );
 }

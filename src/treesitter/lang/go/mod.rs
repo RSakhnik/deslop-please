@@ -467,15 +467,15 @@ type Item struct {
 type Queue struct {
 	Items []Item
 	Head  int
-	Limit int
+	limit int
 }
 
 func NewQueue(limit int) *Queue {
-	return &Queue{Limit: limit}
+	return &Queue{limit: limit}
 }
 
 func (q *Queue) Full() bool {
-	return q.Head >= q.Limit
+	return q.Head >= q.limit
 }
 
 func (q *Queue) Push(item Item) {

@@ -70,11 +70,28 @@ struct Resolver {
     field_types: HashMap<ItemId, ItemId>,
     /// A field's declared type as written, for accessor signature checks.
     field_type_exprs: HashMap<ItemId, TypeExpr>,
+    /// Type aliases resolved to their target workspace type (`type A = B`).
+    type_aliases: HashMap<ItemId, ItemId>,
+    /// `Self` type for items written inside an `impl` block (including
+    /// cross-crate trait impls whose `parent` is not set to the foreign type).
+    self_types: HashMap<ItemId, ItemId>,
     /// A function's return type, resolved to the workspace type it holds.
     return_types: HashMap<ItemId, ItemId>,
+    /// Element types for functions returning a tuple (`fn f() -> (A, B)`).
+    return_tuple_types: HashMap<ItemId, Vec<Option<ItemId>>>,
     test_items: HashSet<ItemId>,
     /// Package name (as code writes it) to package node.
     package_names: HashMap<String, NodeId>,
+    /// Unresolved non-test member accesses outside `self`, used to veto `kept`
+    /// conservatively when Tree-sitter cannot prove no outsider touches a field.
+    unresolved_members: Vec<UnresolvedMember>,
+}
+
+struct UnresolvedMember {
+    from: NodeId,
+    holder_type: Option<ItemId>,
+    member: String,
+    is_call: bool,
 }
 
 struct FileCtx {
@@ -101,6 +118,7 @@ impl Resolver {
         resolver.bind_types(&summaries);
         resolver.resolve_references(&summaries);
         resolver.detect_wrappers(&summaries);
+        resolver.mark_escaping_fields(&summaries);
         Model {
             tree: resolver.tree,
             files: resolver
@@ -134,9 +152,13 @@ impl Resolver {
             type_methods: HashMap::new(),
             field_types: HashMap::new(),
             field_type_exprs: HashMap::new(),
+            type_aliases: HashMap::new(),
+            self_types: HashMap::new(),
             return_types: HashMap::new(),
+            return_tuple_types: HashMap::new(),
             test_items: HashSet::new(),
             package_names: HashMap::new(),
+            unresolved_members: Vec::new(),
         }
     }
 

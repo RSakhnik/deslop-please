@@ -58,13 +58,30 @@ impl Resolver {
                         .clone(),
                     None => TypeEnv::new(),
                 };
-                let Some((item, copies)) = self.resolve_raw_ref(index, raw, &env) else {
-                    continue;
-                };
                 let test = raw.is_test
                     || self.files[index].entry.test
                     || self.tree.is_test(from)
                     || holder.is_some_and(|holder| self.test_items.contains(&holder));
+                let Some((item, copies)) = self.resolve_raw_ref(index, raw, &env) else {
+                    if !test
+                        && let RawRefKind::MemberAccess {
+                            receiver,
+                            member,
+                            is_call,
+                        } = &raw.kind
+                        && *receiver != ReceiverExpr::SelfValue
+                        && (*is_call || !matches!(receiver, ReceiverExpr::Path(_)))
+                    {
+                        let holder_type = holder.and_then(|h| self.enclosing_type(h));
+                        self.unresolved_members.push(super::UnresolvedMember {
+                            from,
+                            holder_type,
+                            member: member.clone(),
+                            is_call: *is_call,
+                        });
+                    }
+                    continue;
+                };
                 self.references.push(Reference {
                     file: FileId::new(index),
                     line: raw.line,
@@ -79,20 +96,31 @@ impl Resolver {
         }
     }
 
+    fn enclosing_type(&self, mut item: ItemId) -> Option<ItemId> {
+        for _ in 0..16 {
+            let entry = &self.items[item.index()];
+            if entry.kind == ItemKind::Type {
+                return Some(item);
+            }
+            item = entry.parent?;
+        }
+        None
+    }
+
     fn resolve_raw_ref(&self, index: usize, raw: &RawRef, env: &TypeEnv) -> Option<(ItemId, bool)> {
         let module = self.scope_of(index, &raw.scope);
         match &raw.kind {
             RawRefKind::Path(segments) => {
                 let first = segments.first()?;
                 if segments.len() == 1 {
-                    if first == "self" || first == "this" || env.contains_key(first) {
-                        return None;
-                    }
                     if first == "Self" {
                         return env.get("self").copied().map(|item| (item, false));
                     }
+                    if first == "self" || first == "this" || env.contains_key(first) {
+                        return None;
+                    }
                 }
-                let item = self.resolve_path(module, segments)?;
+                let item = self.resolve_path_in_env(module, env, segments)?;
                 Some((item, self.field_copies(item, raw.access)))
             }
             RawRefKind::MemberAccess {
@@ -119,7 +147,7 @@ impl Resolver {
     /// Whether this reference only copies what it names. The reference site's
     /// syntax says how the field is used; the field's declared type says
     /// whether that use can reach past its value.
-    fn field_copies(&self, field: ItemId, access: AccessMode) -> bool {
+    pub(super) fn field_copies(&self, field: ItemId, access: AccessMode) -> bool {
         if self.items[field.index()].kind != ItemKind::Field {
             return false;
         }
@@ -199,10 +227,12 @@ impl Resolver {
     pub(super) fn local_env(&self, index: usize, decl: &ItemDecl, item: ItemId) -> TypeEnv {
         let module = self.scope_of(index, &decl.scope);
         let mut env = TypeEnv::new();
-        if let Some(parent) = self.items[item.index()]
-            .parent
-            .filter(|parent| self.items[parent.index()].kind == ItemKind::Type)
-        {
+        let self_type = self.self_types.get(&item).copied().or_else(|| {
+            self.items[item.index()]
+                .parent
+                .filter(|parent| self.items[parent.index()].kind == ItemKind::Type)
+        });
+        if let Some(parent) = self_type {
             for name in ["self", "this", "Self"] {
                 env.insert(name.to_owned(), parent);
             }
@@ -212,7 +242,7 @@ impl Resolver {
                 let Some(ty) = &param.ty else {
                     continue;
                 };
-                if let Some(resolved) = self.resolve_type_expr(module, ty) {
+                if let Some(resolved) = self.resolve_type_expr_with_self(module, ty, self_type) {
                     env.insert(param.name.clone(), resolved);
                 }
             }
@@ -220,7 +250,7 @@ impl Resolver {
         if let Some(body) = &decl.body_summary {
             for local in &body.locals {
                 let resolved = match (&local.declared_type, &local.init) {
-                    (Some(ty), _) => self.resolve_type_expr(module, ty),
+                    (Some(ty), _) => self.resolve_type_expr_with_self(module, ty, self_type),
                     (None, Some(init)) => self.init_type(module, &env, init),
                     (None, None) => None,
                 };
@@ -250,6 +280,19 @@ impl Resolver {
                 };
                 Some(ty)
             }
+            InitExpr::TupleElement { callee, index } => {
+                let func = self.resolve_callee(module, env, callee)?;
+                self.return_tuple_types
+                    .get(&func)?
+                    .get(*index)
+                    .copied()
+                    .flatten()
+            }
+            InitExpr::VariantPayload { path, index } => {
+                let variant = self.resolve_path_in_env(module, env, path)?;
+                let field = self.type_fields.get(&variant)?.get(&index.to_string())?;
+                self.field_types.get(field).copied()
+            }
             InitExpr::Var(name) => env.get(name).copied(),
         }
     }
@@ -266,28 +309,59 @@ impl Resolver {
         self.resolve_type_expr(module, &TypeExpr::from_path(path.to_vec()))
     }
 
+    fn resolve_path_in_env(
+        &self,
+        module: NodeId,
+        env: &TypeEnv,
+        segments: &[String],
+    ) -> Option<ItemId> {
+        if let [first, member] = segments
+            && first == "Self"
+        {
+            let ty = *env.get("self")?;
+            return self.member_of_type(ty, member, true);
+        }
+        self.resolve_path(module, segments)
+    }
+
+    fn resolve_callee(&self, module: NodeId, env: &TypeEnv, callee: &CalleeExpr) -> Option<ItemId> {
+        match callee {
+            CalleeExpr::Path(segments) => self.resolve_path_in_env(module, env, segments),
+            CalleeExpr::Method { receiver, method } => {
+                match self.eval_receiver(module, env, receiver)? {
+                    ReceiverTarget::Type(ty) => self.type_methods.get(&ty)?.get(method).copied(),
+                    ReceiverTarget::Module(target) => self.module_member(target, method),
+                }
+            }
+        }
+    }
+
     fn callee_return(&self, module: NodeId, env: &TypeEnv, callee: &CalleeExpr) -> Option<ItemId> {
         match callee {
             CalleeExpr::Path(segments) => {
-                let item = self.resolve_path(module, segments)?;
+                let item = self.resolve_path_in_env(module, env, segments)?;
                 match self.items[item.index()].kind {
                     ItemKind::Function => self.return_types.get(&item).copied(),
                     // A Rust tuple-struct call, `Wrap(x)`.
-                    ItemKind::Type => Some(item),
+                    ItemKind::Type => Some(self.resolve_alias(item)),
                     _ => None,
                 }
             }
             CalleeExpr::Method { receiver, method } => {
                 match self.eval_receiver(module, env, receiver)? {
                     ReceiverTarget::Type(ty) => {
-                        let function = self.type_methods.get(&ty)?.get(method)?;
-                        self.return_types.get(function).copied()
+                        if let Some(function) =
+                            self.type_methods.get(&ty).and_then(|m| m.get(method))
+                        {
+                            return self.return_types.get(function).copied();
+                        }
+                        TRANSPARENT_METHODS.contains(&method.as_str()).then_some(ty)
                     }
                     ReceiverTarget::Module(target) => {
                         let item = self.module_member(target, method)?;
                         match self.items[item.index()].kind {
                             ItemKind::Function => self.return_types.get(&item).copied(),
-                            ItemKind::Type => Some(item),
+                            ItemKind::Type => Some(self.resolve_alias(item)),
                             _ => None,
                         }
                     }
@@ -317,7 +391,7 @@ impl Resolver {
                 }
                 let item = self.resolve_path(module, segments)?;
                 match self.items[item.index()].kind {
-                    ItemKind::Type => Some(ReceiverTarget::Type(item)),
+                    ItemKind::Type => Some(ReceiverTarget::Type(self.resolve_alias(item))),
                     ItemKind::Module => self.items[item.index()].module.map(ReceiverTarget::Module),
                     _ => None,
                 }
@@ -351,6 +425,68 @@ impl Resolver {
         }
     }
 }
+
+/// Standard wrapper/container/borrow methods that preserve the peeled inner
+/// type when the inner type itself does not define a method of that name.
+const TRANSPARENT_METHODS: &[&str] = &[
+    "as_deref",
+    "as_deref_mut",
+    "as_mut",
+    "as_ref",
+    "borrow",
+    "borrow_mut",
+    "clone",
+    "cloned",
+    "copied",
+    "deref",
+    "deref_mut",
+    "downgrade",
+    "drain",
+    "entry",
+    "expect",
+    "first",
+    "first_mut",
+    "get",
+    "get_mut",
+    "get_or_insert",
+    "get_or_insert_default",
+    "get_or_insert_with",
+    "get_unchecked",
+    "get_unchecked_mut",
+    "into_inner",
+    "into_iter",
+    "iter",
+    "iter_mut",
+    "last",
+    "last_mut",
+    "lock",
+    "ok",
+    "ok_or",
+    "ok_or_else",
+    "or_default",
+    "or_insert",
+    "or_insert_with",
+    "pop",
+    "pop_back",
+    "pop_front",
+    "read",
+    "remove",
+    "take",
+    "to_owned",
+    "try_borrow",
+    "try_borrow_mut",
+    "try_lock",
+    "try_read",
+    "try_write",
+    "unwrap",
+    "unwrap_or",
+    "unwrap_or_default",
+    "unwrap_or_else",
+    "upgrade",
+    "values",
+    "values_mut",
+    "write",
+];
 
 /// Types whose values are plain data: a borrow of one reads a value, no matter
 /// how the owning struct keeps it.
@@ -462,31 +598,30 @@ const SCALARS: [&str; 41] = [
     "bytes",
 ];
 
-/// The type a value is, past references (which `TypeExpr` already records) and
-/// the `Option`/`Box` wrappers that only hold it.
-fn value_type(ty: &TypeExpr) -> &TypeExpr {
-    let mut current = ty;
-    loop {
-        let Some(name) = current.path.last().map(String::as_str) else {
-            return current;
-        };
-        if !matches!(name, "Option" | "Optional" | "Box") || current.args.len() != 1 {
-            return current;
-        }
-        current = &current.args[0];
-    }
-}
-
+/// Whether `ty` holds only plain data (numbers, text, bytes, optionally inside
+/// `Option`/`Box`/`Vec`, arrays, slices, or tuples of plain data). Matches the
+/// SCIP backend's `Plain::Data` rule.
 pub(super) fn is_plain_data(ty: &TypeExpr) -> bool {
-    value_type(ty)
-        .path
-        .last()
-        .is_some_and(|name| PLAIN_DATA.contains(&name.as_str()))
+    if ty.path.is_empty() {
+        return ty.args.iter().all(is_plain_data);
+    }
+    let Some(name) = ty.path.last().map(String::as_str) else {
+        return false;
+    };
+    if matches!(name, "Option" | "Optional" | "Box" | "Vec") && ty.args.len() == 1 {
+        return is_plain_data(&ty.args[0]);
+    }
+    ty.args.is_empty() && PLAIN_DATA.contains(&name)
 }
 
+/// Whether `ty` is a bare scalar primitive (not wrapped in `Option`, `Box`,
+/// `Vec`, etc.), so a non-mutating method call cannot reach past its value.
 pub(super) fn is_scalar(ty: &TypeExpr) -> bool {
-    value_type(ty)
-        .path
-        .last()
-        .is_some_and(|name| SCALARS.contains(&name.as_str()))
+    !ty.is_shared_ref
+        && !ty.is_mut_ref
+        && ty.args.is_empty()
+        && ty
+            .path
+            .last()
+            .is_some_and(|name| SCALARS.contains(&name.as_str()))
 }

@@ -187,6 +187,7 @@ fn accessor(ops: Vec<AccessorFieldOp>) -> FunctionBodySummary {
         accessor_candidate: Some(AccessorCandidate {
             ops,
             takes_self_by_value: false,
+            returns_copies: false,
             lends_to_write: false,
         }),
         ..Default::default()
@@ -197,6 +198,7 @@ fn field_op(name: &str, lent: bool, write: bool) -> AccessorFieldOp {
     AccessorFieldOp {
         field_name: name.to_owned(),
         is_lent_or_written: lent,
+        is_shared_borrow: false,
         is_write: write,
     }
 }
@@ -845,6 +847,7 @@ fn accessors_classify_lent_copied_and_read_only_fields() {
         accessor_candidate: Some(AccessorCandidate {
             ops: vec![field_op("items", true, false)],
             takes_self_by_value: false,
+            returns_copies: false,
             lends_to_write: false,
         }),
         ..Default::default()
@@ -961,24 +964,26 @@ fn shared_borrows_and_method_calls_copy_only_plain_fields() {
         (2, "count", plain("u32")),
         (3, "flag", plain("bool")),
         (4, "name", plain("String")),
-        (5, "items", wrapping("Vec", plain("u32"))),
-        (6, "inner", plain("Inner")),
-        (7, "maybe", wrapping("Option", plain("u32"))),
+        (5, "bytes", wrapping("Vec", plain("u8"))),
+        (6, "items", wrapping("Vec", plain("Inner"))),
+        (7, "inner", plain("Inner")),
+        (8, "maybe", wrapping("Option", plain("u32"))),
     ] {
         let mut field = field_decl(local, name, ty);
         field.parent_decl = Some(LocalDeclId(0));
         queue_summary.decls.push(field);
     }
-    let mut untyped = decl(8, "untyped", ItemKind::Field);
+    let mut untyped = decl(9, "untyped", ItemKind::Field);
     untyped.parent_decl = Some(LocalDeclId(0));
     queue_summary.decls.push(untyped);
 
-    let mut outsider = function(9, "outsider");
+    let mut outsider = function(10, "outsider");
     outsider.signature = Some(signature(&[("q", Some(plain("Queue")))], None));
     queue_summary.decls.push(outsider);
 
     let sites = [
         ("count", AccessMode::SharedBorrow, false),
+        ("bytes", AccessMode::SharedBorrow, false),
         ("items", AccessMode::SharedBorrow, false),
         ("inner", AccessMode::SharedBorrow, false),
         ("name", AccessMode::SharedBorrow, false),
@@ -986,6 +991,7 @@ fn shared_borrows_and_method_calls_copy_only_plain_fields() {
         ("untyped", AccessMode::SharedBorrow, false),
         ("count", AccessMode::MethodCall, true),
         ("name", AccessMode::MethodCall, true),
+        ("bytes", AccessMode::MethodCall, true),
         ("items", AccessMode::MethodCall, true),
         ("flag", AccessMode::MethodCall, true),
         ("maybe", AccessMode::MethodCall, true),
@@ -993,7 +999,7 @@ fn shared_borrows_and_method_calls_copy_only_plain_fields() {
     for (index, (name, access, is_call)) in sites.iter().enumerate() {
         queue_summary.refs.push(reference(
             30 + index as u32,
-            Some(9),
+            Some(10),
             member(ReceiverExpr::Local("q".to_owned()), name, *is_call),
             *access,
         ));
@@ -1008,7 +1014,7 @@ fn shared_borrows_and_method_calls_copy_only_plain_fields() {
     assert_eq!(
         copies,
         [
-            true, false, false, true, true, false, true, false, false, true, true
+            true, true, false, false, true, true, false, true, false, false, false, true, false
         ]
     );
 }
@@ -1020,11 +1026,12 @@ fn accessor_lent_plain_fields_decide_shared_borrow_and_method_call_copies() {
     let file = fixture.file("src/queue.rs", module, Language::Rust);
     let mut queue_summary = summary(&file, 80);
     queue_summary.decls.push(type_decl(0, "Queue"));
+    queue_summary.decls.push(type_decl(1, "Item"));
 
     for (local, name, ty) in [
-        (1, "count", plain("u32")),
-        (2, "name", plain("String")),
-        (3, "items", wrapping("Vec", plain("u32"))),
+        (2, "count", plain("u32")),
+        (3, "name", plain("String")),
+        (4, "items", wrapping("Vec", plain("Item"))),
     ] {
         let mut field = field_decl(local, name, ty);
         field.parent_decl = Some(LocalDeclId(0));
@@ -1032,9 +1039,9 @@ fn accessor_lent_plain_fields_decide_shared_borrow_and_method_call_copies() {
     }
 
     for (local, name, return_type, field) in [
-        (4, "count_ref", plain("u32"), "count"),
-        (5, "name_ref", plain("str"), "name"),
-        (6, "items_ref", wrapping("Vec", plain("u32")), "items"),
+        (5, "count_ref", plain("u32"), "count"),
+        (6, "name_ref", plain("str"), "name"),
+        (7, "items_ref", wrapping("Vec", plain("Item")), "items"),
     ] {
         let mut getter = function(local, name);
         getter.parent_decl = Some(LocalDeclId(0));
@@ -1045,7 +1052,7 @@ fn accessor_lent_plain_fields_decide_shared_borrow_and_method_call_copies() {
         queue_summary.decls.push(getter);
     }
 
-    let mut outsider = function(7, "outsider");
+    let mut outsider = function(8, "outsider");
     outsider.signature = Some(signature(&[("q", Some(plain("Queue")))], None));
     queue_summary.decls.push(outsider);
 
@@ -1062,7 +1069,7 @@ fn accessor_lent_plain_fields_decide_shared_borrow_and_method_call_copies() {
     for (index, (name, access, is_call)) in calls.iter().enumerate() {
         queue_summary.refs.push(reference(
             50 + index as u32,
-            Some(7),
+            Some(8),
             member(ReceiverExpr::Local("q".to_owned()), name, *is_call),
             *access,
         ));
@@ -1124,4 +1131,456 @@ fn each_file_uses_the_frontend_of_its_language() {
     );
     assert_eq!(rust_frontend.calls(), 1);
     assert_eq!(ts_frontend.calls(), 1);
+}
+
+#[test]
+fn self_return_types_resolve_to_the_enclosing_type() {
+    let mut fixture = Fixture::new();
+    let module = fixture.module("stack");
+    let file = fixture.file("src/stack.rs", module, Language::Rust);
+    let mut stack_summary = summary(&file, 60);
+    stack_summary.decls.push(type_decl(0, "Stack"));
+    let mut levels = field_decl(1, "levels", wrapping("Vec", plain("u32")));
+    levels.parent_decl = Some(LocalDeclId(0));
+    stack_summary.decls.push(levels);
+
+    let mut impl_decl = decl(2, "Stack", ItemKind::Impl);
+    impl_decl.impl_target = Some(plain("Stack"));
+    stack_summary.decls.push(impl_decl);
+
+    let mut new_fn = function(3, "new");
+    new_fn.parent_decl = Some(LocalDeclId(2));
+    new_fn.signature = Some(signature(&[], Some(plain("Self"))));
+    stack_summary.decls.push(new_fn);
+
+    let mut maybe_fn = function(4, "maybe");
+    maybe_fn.parent_decl = Some(LocalDeclId(2));
+    maybe_fn.signature = Some(signature(&[], Some(wrapping("Option", plain("Self")))));
+    stack_summary.decls.push(maybe_fn);
+
+    let mut via_self = function(6, "via_self");
+    via_self.parent_decl = Some(LocalDeclId(2));
+    via_self.body_summary = Some(FunctionBodySummary {
+        locals: vec![LocalBinding {
+            name: "s".to_owned(),
+            declared_type: None,
+            init: Some(InitExpr::Call(CalleeExpr::Path(vec![
+                "Self".to_owned(),
+                "new".to_owned(),
+            ]))),
+        }],
+        ..Default::default()
+    });
+    stack_summary.decls.push(via_self);
+
+    let mut user = function(5, "user");
+    user.body_summary = Some(FunctionBodySummary {
+        locals: vec![
+            LocalBinding {
+                name: "s".to_owned(),
+                declared_type: None,
+                init: Some(InitExpr::Call(CalleeExpr::Path(vec![
+                    "Stack".to_owned(),
+                    "new".to_owned(),
+                ]))),
+            },
+            LocalBinding {
+                name: "m".to_owned(),
+                declared_type: None,
+                init: Some(InitExpr::Call(CalleeExpr::Path(vec![
+                    "Stack".to_owned(),
+                    "maybe".to_owned(),
+                ]))),
+            },
+        ],
+        ..Default::default()
+    });
+    stack_summary.decls.push(user);
+
+    stack_summary.refs.push(reference(
+        30,
+        Some(5),
+        member(ReceiverExpr::Local("s".to_owned()), "levels", false),
+        AccessMode::Work,
+    ));
+    stack_summary.refs.push(reference(
+        31,
+        Some(5),
+        member(ReceiverExpr::Local("m".to_owned()), "levels", false),
+        AccessMode::Work,
+    ));
+    stack_summary.refs.push(reference(
+        32,
+        Some(6),
+        member(ReceiverExpr::Local("s".to_owned()), "levels", false),
+        AccessMode::Work,
+    ));
+
+    let model = build_model(fixture.layout, vec![stack_summary], &[]);
+    let levels_id = child_id(&model, "Stack", "levels");
+    assert_eq!(model.references.len(), 3);
+    assert_eq!(model.references[0].item, levels_id);
+    assert_eq!(model.references[1].item, levels_id);
+    assert_eq!(model.references[2].item, levels_id);
+}
+
+#[test]
+fn shared_borrow_accessors_copy_plain_fields_and_lend_non_plain_fields() {
+    let mut fixture = Fixture::new();
+    let module = fixture.module("queue");
+    let file = fixture.file("src/queue.rs", module, Language::Rust);
+    let mut queue_summary = summary(&file, 60);
+    queue_summary.decls.push(type_decl(0, "Queue"));
+    queue_summary.decls.push(type_decl(1, "Item"));
+
+    let mut bytes = field_decl(2, "bytes", wrapping("Vec", plain("u8")));
+    bytes.parent_decl = Some(LocalDeclId(0));
+    queue_summary.decls.push(bytes);
+
+    let mut items = field_decl(3, "items", wrapping("Vec", plain("Item")));
+    items.parent_decl = Some(LocalDeclId(0));
+    queue_summary.decls.push(items);
+
+    for (local, name, field, return_type) in [
+        (4, "bytes_ref", "bytes", wrapping("Vec", plain("u8"))),
+        (5, "items_ref", "items", wrapping("Vec", plain("Item"))),
+    ] {
+        let mut getter = function(local, name);
+        getter.parent_decl = Some(LocalDeclId(0));
+        getter.takes_self = true;
+        getter.self_is_shared_ref = true;
+        getter.signature = Some(signature(&[], Some(return_type)));
+        getter.body_summary = Some(accessor(vec![AccessorFieldOp {
+            field_name: field.to_owned(),
+            is_lent_or_written: false,
+            is_shared_borrow: true,
+            is_write: false,
+        }]));
+        queue_summary.decls.push(getter);
+    }
+
+    let model = build_model(fixture.layout, vec![queue_summary], &[]);
+    let bytes_id = child_id(&model, "Queue", "bytes");
+    let items_id = child_id(&model, "Queue", "items");
+    assert_eq!(
+        model.wrappers.get(&item_id(&model, "bytes_ref")),
+        Some(&Wrapper::Accessor {
+            lent: Vec::new(),
+            copied: vec![bytes_id],
+            to_read: true,
+        })
+    );
+    assert_eq!(
+        model.wrappers.get(&item_id(&model, "items_ref")),
+        Some(&Wrapper::Accessor {
+            lent: vec![items_id],
+            copied: Vec::new(),
+            to_read: true,
+        })
+    );
+}
+
+#[test]
+fn type_aliases_expand_for_field_and_method_resolution() {
+    let mut fixture = Fixture::new();
+    let module = fixture.module("sched");
+    let file = fixture.file("src/sched.rs", module, Language::Rust);
+    let mut s = summary(&file, 80);
+
+    // `struct SchedulingState;` with `fn state_here(&self)`
+    s.decls.push(type_decl(0, "SchedulingState"));
+    let mut impl_state = decl(1, "SchedulingState", ItemKind::Impl);
+    impl_state.impl_target = Some(plain("SchedulingState"));
+    s.decls.push(impl_state);
+    let mut state_here = function(2, "state_here");
+    state_here.parent_decl = Some(LocalDeclId(1));
+    state_here.takes_self = true;
+    s.decls.push(state_here);
+
+    // `type Scheduling = SchedulingState;` and `type Scheduling2 = Scheduling;`
+    let mut alias1 = type_decl(3, "Scheduling");
+    alias1.type_annotation = Some(plain("SchedulingState"));
+    s.decls.push(alias1);
+    let mut alias2 = type_decl(4, "Scheduling2");
+    alias2.type_annotation = Some(plain("Scheduling"));
+    s.decls.push(alias2);
+
+    // `struct Thread { scheduling: Scheduling2 }` with `fn state(&self) { self.scheduling.state_here() }`
+    s.decls.push(type_decl(5, "Thread"));
+    let mut sched_field = field_decl(6, "scheduling", plain("Scheduling2"));
+    sched_field.parent_decl = Some(LocalDeclId(5));
+    s.decls.push(sched_field);
+
+    let mut impl_thread = decl(7, "Thread", ItemKind::Impl);
+    impl_thread.impl_target = Some(plain("Thread"));
+    s.decls.push(impl_thread);
+
+    let mut state_fn = function(8, "state");
+    state_fn.parent_decl = Some(LocalDeclId(7));
+    state_fn.takes_self = true;
+    state_fn.body_summary = Some(FunctionBodySummary {
+        forwarding_candidate: Some(ForwardingCandidate {
+            callee: CalleeExpr::Method {
+                receiver: ReceiverExpr::FieldChain {
+                    base: Box::new(ReceiverExpr::SelfValue),
+                    fields: vec!["scheduling".to_owned()],
+                },
+                method: "state_here".to_owned(),
+            },
+            self_fields: vec!["scheduling".to_owned()],
+        }),
+        ..Default::default()
+    });
+    s.decls.push(state_fn);
+
+    let model = build_model(fixture.layout, vec![s], &[]);
+    let state_here_id = item_id(&model, "SchedulingState::state_here");
+    let sched_field_id = child_id(&model, "Thread", "scheduling");
+    assert_eq!(
+        model.wrappers.get(&item_id(&model, "Thread::state")),
+        Some(&Wrapper::Forwarder {
+            target: state_here_id,
+            fields: vec![sched_field_id],
+        })
+    );
+}
+
+#[test]
+fn cross_crate_trait_impls_do_not_attach_to_foreign_types() {
+    let mut fixture = Fixture::new();
+    let foreign_pkg =
+        fixture
+            .layout
+            .tree
+            .child(fixture.layout.tree.root(), NodeKind::Package, "foreign");
+    fixture
+        .layout
+        .package_names
+        .insert("foreign".to_owned(), foreign_pkg);
+    let local_pkg =
+        fixture
+            .layout
+            .tree
+            .child(fixture.layout.tree.root(), NodeKind::Package, "local");
+    fixture
+        .layout
+        .package_names
+        .insert("local".to_owned(), local_pkg);
+
+    let f_file = fixture.file("foreign/src/lib.rs", foreign_pkg, Language::Rust);
+    let l_file = fixture.file("local/src/lib.rs", local_pkg, Language::Rust);
+
+    let mut f_summary = summary(&f_file, 20);
+    f_summary.decls.push(type_decl(0, "Entry"));
+
+    let mut l_summary = summary(&l_file, 40);
+    l_summary.imports.push(import(
+        &["foreign", "Entry"],
+        ImportKind::Named {
+            name: "Entry".to_owned(),
+            alias: None,
+        },
+        false,
+    ));
+    let mut impl_from = decl(0, "Entry", ItemKind::Impl);
+    impl_from.impl_target = Some(plain("Entry"));
+    impl_from.impl_trait = Some(plain("From"));
+    impl_from.trait_impl = true;
+    l_summary.decls.push(impl_from);
+
+    let mut from_fn = function(1, "from");
+    from_fn.parent_decl = Some(LocalDeclId(0));
+    from_fn.trait_impl = true;
+    l_summary.decls.push(from_fn);
+
+    let frontend = MockFrontend::new(Language::Rust);
+    let model = build_model(
+        fixture.layout,
+        vec![f_summary, l_summary],
+        &[&frontend as &dyn LanguageFrontend],
+    );
+    let from = item_id(&model, "from");
+    assert_eq!(model.items[from.index()].parent, None);
+    assert!(model.items[from.index()].trait_impl);
+}
+
+#[test]
+fn child_module_imports_private_ancestor_types() {
+    let mut fixture = Fixture::new();
+    let parent_mod = fixture.module("socket");
+    let child_mod = fixture
+        .layout
+        .tree
+        .child(parent_mod, NodeKind::Module, "options");
+    let parent_file = fixture.file("src/socket/mod.rs", parent_mod, Language::Rust);
+    let child_file = fixture.file("src/socket/options.rs", child_mod, Language::Rust);
+
+    let mut parent_summary = summary(&parent_file, 40);
+    // Private struct (not exported!)
+    let mut socket = type_decl(0, "Socket");
+    socket.is_exported = false;
+    parent_summary.decls.push(socket);
+
+    let mut child_summary = summary(&child_file, 40);
+    child_summary.imports.push(import(
+        &["crate", "socket"],
+        ImportKind::Named {
+            name: "Socket".to_owned(),
+            alias: None,
+        },
+        false,
+    ));
+    let mut impl_socket = decl(0, "Socket", ItemKind::Impl);
+    impl_socket.impl_target = Some(plain("Socket"));
+    child_summary.decls.push(impl_socket);
+    let mut flag = function(1, "flag");
+    flag.parent_decl = Some(LocalDeclId(0));
+    flag.takes_self = true;
+    child_summary.decls.push(flag);
+
+    let frontend = MockFrontend::new(Language::Rust);
+    let model = build_model(
+        fixture.layout,
+        vec![parent_summary, child_summary],
+        &[&frontend as &dyn LanguageFrontend],
+    );
+    let socket_id = item_id(&model, "Socket");
+    let flag_id = item_id(&model, "Socket::flag");
+    assert_eq!(model.items[flag_id.index()].parent, Some(socket_id));
+}
+
+#[test]
+fn transparent_methods_preserve_peeled_receiver_type() {
+    let mut fixture = Fixture::new();
+    let module = fixture.module("walk");
+    let file = fixture.file("src/walk.rs", module, Language::Rust);
+    let mut s = summary(&file, 60);
+
+    s.decls.push(type_decl(0, "Ends"));
+    let mut top = field_decl(1, "top", plain("u32"));
+    top.parent_decl = Some(LocalDeclId(0));
+    s.decls.push(top);
+
+    s.decls.push(type_decl(2, "Walk"));
+    let mut ends = field_decl(3, "ends", wrapping("Option", plain("Ends")));
+    ends.parent_decl = Some(LocalDeclId(2));
+    s.decls.push(ends);
+
+    let mut impl_walk = decl(4, "Walk", ItemKind::Impl);
+    impl_walk.impl_target = Some(plain("Walk"));
+    s.decls.push(impl_walk);
+
+    let mut next = function(5, "next");
+    next.parent_decl = Some(LocalDeclId(4));
+    next.takes_self = true;
+    next.body_summary = Some(FunctionBodySummary {
+        locals: vec![LocalBinding {
+            name: "e".to_owned(),
+            declared_type: None,
+            init: Some(InitExpr::Call(CalleeExpr::Method {
+                receiver: ReceiverExpr::FieldChain {
+                    base: Box::new(ReceiverExpr::SelfValue),
+                    fields: vec!["ends".to_owned()],
+                },
+                method: "as_mut".to_owned(),
+            })),
+        }],
+        ..Default::default()
+    });
+    s.decls.push(next);
+
+    s.refs.push(reference(
+        20,
+        Some(5),
+        member(ReceiverExpr::Local("e".to_owned()), "top", false),
+        AccessMode::CopyOrRead,
+    ));
+
+    let model = build_model(fixture.layout, vec![s], &[]);
+    assert_eq!(model.references.len(), 1);
+    assert_eq!(model.references[0].item, child_id(&model, "Ends", "top"));
+}
+
+#[test]
+fn escaping_fields_veto_kept_for_pub_fields_and_scoped_unresolved_members() {
+    let mut fixture = Fixture::new();
+    let ring = fixture.module("ring");
+    let other = fixture.module("other");
+    let ring_file = fixture.file("src/ring.rs", ring, Language::Rust);
+    let other_file = fixture.file("src/other.rs", other, Language::Rust);
+
+    let mut ring_summary = summary(&ring_file, 80);
+    ring_summary.decls.push(type_decl(0, "Queue"));
+
+    // Public field -> may_escape = true.
+    let mut pub_field = field_decl(1, "pub_f", plain("u32"));
+    pub_field.parent_decl = Some(LocalDeclId(0));
+    pub_field.is_exported = true;
+    ring_summary.decls.push(pub_field);
+
+    // Private field whose name appears in an unresolved outsider access in the
+    // same module -> may_escape = true.
+    let mut same_mod_unresolved = field_decl(2, "extent", plain("u32"));
+    same_mod_unresolved.parent_decl = Some(LocalDeclId(0));
+    same_mod_unresolved.is_exported = false;
+    ring_summary.decls.push(same_mod_unresolved);
+
+    // Private field whose name ONLY appears unresolved in an unrelated module ->
+    // stays provably kept (may_escape = false).
+    let mut truly_kept = field_decl(3, "limit", plain("u32"));
+    truly_kept.parent_decl = Some(LocalDeclId(0));
+    truly_kept.is_exported = false;
+    ring_summary.decls.push(truly_kept);
+
+    // Private field exposed via a getter whose name appears in an unresolved
+    // outsider call -> may_escape = true.
+    let mut via_getter = field_decl(4, "owners", plain("u32"));
+    via_getter.parent_decl = Some(LocalDeclId(0));
+    via_getter.is_exported = false;
+    ring_summary.decls.push(via_getter);
+
+    let mut getter = function(5, "get_owners");
+    getter.parent_decl = Some(LocalDeclId(0));
+    getter.takes_self = true;
+    getter.self_is_shared_ref = true;
+    getter.signature = Some(signature(&[], Some(plain("u32"))));
+    getter.body_summary = Some(accessor(vec![field_op("owners", false, false)]));
+    ring_summary.decls.push(getter);
+
+    let mut outsider_same = function(6, "outsider_same");
+    outsider_same.is_exported = false;
+    ring_summary.decls.push(outsider_same);
+    ring_summary.refs.push(reference(
+        40,
+        Some(6),
+        member(ReceiverExpr::Local("unknown".to_owned()), "extent", false),
+        AccessMode::CopyOrRead,
+    ));
+
+    let mut other_summary = summary(&other_file, 40);
+    let mut outsider_other = function(0, "outsider_other");
+    outsider_other.is_exported = false;
+    other_summary.decls.push(outsider_other);
+    other_summary.refs.push(reference(
+        10,
+        Some(0),
+        member(ReceiverExpr::Local("unknown".to_owned()), "limit", false),
+        AccessMode::CopyOrRead,
+    ));
+    other_summary.refs.push(reference(
+        11,
+        Some(0),
+        member(
+            ReceiverExpr::Local("unknown".to_owned()),
+            "get_owners",
+            true,
+        ),
+        AccessMode::Work,
+    ));
+
+    let model = build_model(fixture.layout, vec![ring_summary, other_summary], &[]);
+    assert!(model.items[child_id(&model, "Queue", "pub_f").index()].may_escape);
+    assert!(model.items[child_id(&model, "Queue", "extent").index()].may_escape);
+    assert!(!model.items[child_id(&model, "Queue", "limit").index()].may_escape);
+    assert!(model.items[child_id(&model, "Queue", "owners").index()].may_escape);
 }

@@ -115,6 +115,12 @@ pub struct Item {
     /// A field of a marker type, `PhantomData` or `PhantomPinned`, which
     /// holds nothing.
     pub holds_nothing: bool,
+    /// Set by the syntax-only Tree-sitter backend on fields it cannot prove
+    /// are kept inside their type (exported/public fields in Rust/Go, or fields
+    /// whose name or wrapper appears in an unresolved outsider member access in
+    /// scope). Such fields can still be reported as leaks, but do not count
+    /// toward `kept` in `field-leak`.
+    pub may_escape: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +261,7 @@ pub mod tests {
                 trait_impl: false,
                 takes_self: false,
                 holds_nothing: false,
+                may_escape: false,
             });
             ItemId::new(self.model.items.len() - 1)
         }
