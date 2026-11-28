@@ -56,7 +56,9 @@ pub fn check(model: &Model, graph: &Graph, scope: Option<NodeId>) -> Vec<Diagnos
     }
     let mut diagnostics = Vec::new();
     for (thing, fields) in fields {
-        let kept = fields.iter().any(|field| !outside.contains_key(field));
+        let kept = fields
+            .iter()
+            .any(|field| !model.items[field.index()].may_escape && !outside.contains_key(field));
         if !kept || !working.contains(&thing) {
             continue;
         }
@@ -105,7 +107,8 @@ fn others(
     let (mut known, mut kept) = (Vec::new(), Vec::new());
     for &other in fields.iter().filter(|&&other| other != field) {
         match outside.get(&other) {
-            None => kept.push(bare_name(model, other)),
+            None if !model.items[other.index()].may_escape => kept.push(bare_name(model, other)),
+            None => {}
             Some(uses) if uses.iter().any(|usage| !usage.copies) => {
                 known.push(bare_name(model, other));
             }

@@ -170,17 +170,18 @@ impl Extractor<'_> {
                     callee: Box::new(callee),
                 }
             }
-            "parenthesized_expression"
-            | "reference_expression"
+            "reference_expression" | "unary_expression" => node
+                .child_by_field_name("value")
+                .or_else(|| node.named_child(0))
+                .map(|inner| self.receiver_expr(inner))
+                .unwrap_or(ReceiverExpr::Unknown),
+            "index_expression"
+            | "parenthesized_expression"
             | "try_expression"
-            | "await_expression"
-            | "unary_expression" => {
-                let mut cursor = node.walk();
-                node.named_children(&mut cursor)
-                    .next()
-                    .map(|inner| self.receiver_expr(inner))
-                    .unwrap_or(ReceiverExpr::Unknown)
-            }
+            | "await_expression" => node
+                .named_child(0)
+                .map(|inner| self.receiver_expr(inner))
+                .unwrap_or(ReceiverExpr::Unknown),
             _ => ReceiverExpr::Unknown,
         }
     }
@@ -233,12 +234,14 @@ impl Extractor<'_> {
                 Some(InitExpr::FieldChain { base, fields })
             }
             "identifier" => Some(InitExpr::Var(self.text(node).to_owned())),
-            "reference_expression" | "parenthesized_expression" | "try_expression" => {
-                let mut cursor = node.walk();
-                node.named_children(&mut cursor)
-                    .next()
-                    .and_then(|inner| self.init_expr(inner))
-            }
+            "reference_expression" | "unary_expression" => node
+                .child_by_field_name("value")
+                .or_else(|| node.named_child(0))
+                .and_then(|inner| self.init_expr(inner)),
+            "index_expression"
+            | "parenthesized_expression"
+            | "try_expression"
+            | "await_expression" => node.named_child(0).and_then(|inner| self.init_expr(inner)),
             _ => None,
         }
     }

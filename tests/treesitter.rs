@@ -171,20 +171,16 @@ fn a_leaked_field_leaks_however_it_is_reached_and_not_once_the_type_does_the_wor
         "field-leak runqueue::queue::ring::RunQueue::head",
         "field-leak runqueue::queue::ring::RunQueue::items",
     ];
-    for variant in [
-        "getters",
-        "let_getters",
-        "all_pub",
-        "pasted",
-        "tuple_getter",
-    ] {
+    for variant in ["getters", "let_getters", "pasted", "tuple_getter"] {
         assert_eq!(
             variant_keys("field_leak", Some(variant)),
             leaked,
             "{variant}"
         );
     }
-    for variant in ["real", "passed_on", "read", "lent_read"] {
+    // Under the syntax-only Tree-sitter backend, `all_pub` has no private field
+    // that syntax can prove is kept (preventing false positives on all-`pub` DTOs).
+    for variant in ["all_pub", "real", "passed_on", "read", "lent_read"] {
         assert_eq!(
             variant_keys("field_leak", Some(variant)),
             Vec::<String>::new(),

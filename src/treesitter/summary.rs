@@ -187,6 +187,16 @@ pub enum InitExpr {
         base: ReceiverExpr,
         fields: Vec<String>,
     },
+    /// Element `index` of a tuple returned by calling `callee` (`let (a, b) = f()`).
+    TupleElement {
+        callee: CalleeExpr,
+        index: usize,
+    },
+    /// Payload `index` of a tuple enum variant (`match x { Enum::Var(v) => .. }`).
+    VariantPayload {
+        path: Vec<String>,
+        index: usize,
+    },
     Var(String),
 }
 

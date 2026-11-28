@@ -161,6 +161,7 @@ impl<'t> RefSite<'t> {
 /// Every node one query run captured, for a file or a macro's arguments.
 #[derive(Default)]
 struct Nodes<'t> {
+    attrs: Vec<Node<'t>>,
     modules: Vec<Node<'t>>,
     decls: Vec<(DeclKind, Node<'t>)>,
     imports: Vec<Node<'t>>,
@@ -179,6 +180,7 @@ impl<'t> Nodes<'t> {
     fn record(&mut self, view: &MatchView<'_, 't>) {
         for (name, node) in view.captures() {
             match name {
+                "attr" => self.attrs.push(node),
                 "module" => self.modules.push(node),
                 "decl.struct" => self.decls.push((DeclKind::Struct, node)),
                 "decl.union" => self.decls.push((DeclKind::Union, node)),
@@ -239,7 +241,17 @@ impl Extractor<'_> {
     }
 
     fn run(&mut self, root: Node<'_>) {
+        let inner_attrs = cfg::inner_attributes_of(root, self.source.as_bytes());
+        if !cfg::of_attrs(&inner_attrs, &self.context).built() {
+            return;
+        }
+        if cfg::marks_test(&inner_attrs, &self.context) {
+            self.summary.is_test = true;
+            self.scope.add_test_span(root.byte_range());
+        }
         let nodes = Nodes::collect(root, self.source.as_bytes());
+        self.register_attr_spans(&nodes.attrs);
+        self.scope.finalize();
         self.register_modules(&nodes.modules);
         self.scope.finalize();
         let functions = self.register_decls(&nodes.decls);
@@ -251,11 +263,58 @@ impl Extractor<'_> {
         self.emit_bodies(&functions);
     }
 
+    /// Record skipped and test spans from outer `#[cfg(..)]` / `#[test]`
+    /// attributes on any AST node (statements, expressions, match arms,
+    /// fields, imports, and declarations).
+    fn register_attr_spans(&mut self, attrs: &[Node<'_>]) {
+        for &attr_node in attrs {
+            let Some(inner) = attr_node.named_child(0) else {
+                continue;
+            };
+            let Some(attr) = cfg::Attr::parse(self.text(inner)) else {
+                continue;
+            };
+            let single = [attr];
+            let skip = !cfg::of_attrs(&single, &self.context).built();
+            let test = !skip && cfg::marks_test(&single, &self.context);
+            if !skip && !test {
+                continue;
+            }
+            let Some(target) = attr_target(attr_node) else {
+                continue;
+            };
+            let range = target.byte_range();
+            let shifted = (range.start + self.offset)..(range.end + self.offset);
+            if skip {
+                self.scope.add_skipped_span(shifted);
+            } else {
+                self.scope.add_test_span(shifted);
+            }
+        }
+    }
+
     fn finish(mut self) -> FileSummary {
         self.summary.refs.sort_by_key(|reference| reference.line);
         self.summary
     }
+}
 
+/// The AST node an outer `#[..]` attribute attaches to: the first following
+/// named sibling that is neither another attribute nor a comment.
+fn attr_target(attr: Node<'_>) -> Option<Node<'_>> {
+    let mut sibling = attr.next_named_sibling();
+    while let Some(node) = sibling {
+        match node.kind() {
+            "attribute_item" | "line_comment" | "block_comment" => {
+                sibling = node.next_named_sibling();
+            }
+            _ => return Some(node),
+        }
+    }
+    None
+}
+
+impl Extractor<'_> {
     /// Whether a declaration's cfg attributes leave it in this build.
     fn built(&self, node: Node<'_>) -> bool {
         let attributes = cfg::attributes_of(node, self.source.as_bytes());
@@ -275,6 +334,9 @@ impl Extractor<'_> {
         modules.sort_by_key(|node| node.start_byte());
         let mut placed: Vec<(Range<usize>, ModuleScope)> = Vec::new();
         for node in modules {
+            if self.scope.is_skipped_at(node.start_byte()) {
+                continue;
+            }
             if !self.built(node) {
                 self.scope.add_skipped_span(node.byte_range());
                 continue;
@@ -286,9 +348,15 @@ impl Extractor<'_> {
                 // An external "mod foo;" is discovered from the filesystem.
                 continue;
             };
+            let inner_attrs = cfg::inner_attributes_of(body, self.source.as_bytes());
+            if !cfg::of_attrs(&inner_attrs, &self.context).built() {
+                self.scope.add_skipped_span(node.byte_range());
+                continue;
+            }
             let name = self.text(name).to_owned();
-            let is_test =
-                self.scope.is_test_at(node.start_byte()) || self.test_context(node, Some(&name));
+            let is_test = self.scope.is_test_at(node.start_byte())
+                || self.test_context(node, Some(&name))
+                || cfg::marks_test(&inner_attrs, &self.context);
             let parent = place(&placed, node.byte_range()).unwrap_or(ModuleScope::FileRoot);
             let local =
                 LocalModId(u32::try_from(self.summary.inline_modules.len()).expect("module ids"));
@@ -344,7 +412,9 @@ impl Extractor<'_> {
                     item.takes_self = takes_self;
                     item.self_is_shared_ref = shared;
                     item.signature = Some(self.signature(node, &params));
-                    item.trait_impl = self.in_trait_impl(node);
+                    item.trait_impl = item
+                        .parent_decl
+                        .is_some_and(|parent| self.summary.decls[parent.0 as usize].trait_impl);
                     function = Some((params, takes_self, by_value));
                 }
                 DeclKind::Impl => {
@@ -395,12 +465,31 @@ impl Extractor<'_> {
     /// An item with everything its syntax alone says; some kinds fill in more.
     fn item(&self, kind: DeclKind, node: Node<'_>, name: String) -> ItemDecl {
         let range = node.byte_range();
+        let parent_decl = match node.parent() {
+            Some(parent)
+                if matches!(
+                    parent.kind(),
+                    "field_declaration_list" | "enum_variant_list"
+                ) =>
+            {
+                self.scope.parent_decl_of(&range)
+            }
+            Some(parent)
+                if parent.kind() == "declaration_list"
+                    && parent.parent().is_some_and(|grand| {
+                        matches!(grand.kind(), "impl_item" | "trait_item")
+                    }) =>
+            {
+                self.scope.parent_decl_of(&range)
+            }
+            _ => None,
+        };
         ItemDecl {
             local_id: LocalDeclId(0),
             scope: self.scope.module_at(range.start),
             name,
             kind: kind.item_kind(),
-            parent_decl: self.scope.parent_decl_of(&range),
+            parent_decl,
             impl_target: None,
             impl_trait: None,
             is_exported: self.is_exported(node),
@@ -458,12 +547,6 @@ impl Extractor<'_> {
         }
     }
 
-    fn in_trait_impl(&self, node: Node<'_>) -> bool {
-        self.scope
-            .parent_decl_of(&node.byte_range())
-            .is_some_and(|parent| self.summary.decls[parent.0 as usize].trait_impl)
-    }
-
     fn type_child(&self, node: Node<'_>, field: &str) -> Option<TypeExpr> {
         node.child_by_field_name(field)
             .and_then(|ty| self.type_expr(ty))
@@ -491,15 +574,24 @@ impl Extractor<'_> {
                         shared = is_shared;
                         by_value = !is_ref;
                     }
-                    "parameter" => params.push(ParamDecl {
-                        name: child
+                    "parameter" => {
+                        let name = child
                             .child_by_field_name("pattern")
                             .map(|pattern| self.pattern_name(pattern))
-                            .unwrap_or_default(),
-                        ty: child
+                            .unwrap_or_default();
+                        let ty = child
                             .child_by_field_name("type")
-                            .and_then(|ty| self.type_expr(ty)),
-                    }),
+                            .and_then(|ty| self.type_expr(ty));
+                        if name == "self" {
+                            takes_self = true;
+                            shared = ty.as_ref().is_some_and(|ty| ty.is_shared_ref);
+                            by_value = ty
+                                .as_ref()
+                                .is_none_or(|ty| !ty.is_shared_ref && !ty.is_mut_ref);
+                        } else {
+                            params.push(ParamDecl { name, ty });
+                        }
+                    }
                     _ => {}
                 }
             }

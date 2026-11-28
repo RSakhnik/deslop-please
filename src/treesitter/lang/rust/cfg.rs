@@ -292,6 +292,27 @@ pub(crate) fn path_of(attrs: &[Attr], ctx: &CfgContext) -> Option<String> {
     None
 }
 
+/// The inner attributes (`#![..]`) at the top of a file or inline module body.
+pub(crate) fn inner_attributes_of(node: tree_sitter::Node<'_>, source: &[u8]) -> Vec<Attr> {
+    let mut attributes = Vec::new();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "inner_attribute_item" => {
+                if let Some(inner) = child.named_child(0)
+                    && let Ok(text) = inner.utf8_text(source)
+                    && let Some(attr) = Attr::parse(text)
+                {
+                    attributes.push(attr);
+                }
+            }
+            "line_comment" | "block_comment" => {}
+            _ => break,
+        }
+    }
+    attributes
+}
+
 /// The attributes written before `node`, comments aside, in source order.
 pub(crate) fn attributes_of(node: tree_sitter::Node<'_>, source: &[u8]) -> Vec<Attr> {
     let mut attributes = Vec::new();

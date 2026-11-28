@@ -106,6 +106,7 @@ impl Resolver {
                     trait_impl: decl.trait_impl,
                     takes_self: decl.takes_self,
                     holds_nothing: decl.holds_nothing,
+                    may_escape: false,
                 });
                 self.files[index].decls.insert(decl.local_id, item);
                 if decl.is_test {
@@ -291,26 +292,18 @@ impl Resolver {
 
     /// Bind the names code in each module can write: named imports and default
     /// imports as items, namespace imports as modules, glob imports as scopes.
+    /// Runs to a fixpoint so child modules can `use super::Name` for both
+    /// private declarations and private imports in ancestor modules.
     fn bind_imports(&mut self, edges: &[ImportEdge]) {
         for edge in edges {
             match &edge.binding {
-                Binding::Named { name, alias } => {
-                    let Some(item) = self.exported_item(edge.target, name, edge.default) else {
-                        continue;
-                    };
-                    self.module_imports
-                        .entry(edge.from)
-                        .or_default()
-                        .insert(alias.clone().unwrap_or_else(|| name.clone()), item);
-                }
                 Binding::Default { alias } => {
-                    let Some(&item) = self.module_default.get(&edge.target) else {
-                        continue;
-                    };
-                    self.module_imports
-                        .entry(edge.from)
-                        .or_default()
-                        .insert(alias.clone(), item);
+                    if let Some(&item) = self.module_default.get(&edge.target) {
+                        self.module_imports
+                            .entry(edge.from)
+                            .or_default()
+                            .insert(alias.clone(), item);
+                    }
                 }
                 Binding::Namespace { alias } => {
                     self.module_namespaces
@@ -324,8 +317,61 @@ impl Resolver {
                         globs.push(edge.target);
                     }
                 }
+                Binding::Named { .. } => {}
             }
         }
+        for _ in 0..8 {
+            let mut changed = false;
+            for edge in edges {
+                let Binding::Named { name, alias } = &edge.binding else {
+                    continue;
+                };
+                let Some(item) = self.visible_item(edge.from, edge.target, name, edge.default)
+                else {
+                    continue;
+                };
+                let key = alias.clone().unwrap_or_else(|| name.clone());
+                let entry = self.module_imports.entry(edge.from).or_default();
+                if entry.get(&key) != Some(&item) {
+                    entry.insert(key, item);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Whether `ancestor` is `module` or an ancestor of `module` in the tree.
+    pub(super) fn is_ancestor(&self, ancestor: NodeId, module: NodeId) -> bool {
+        self.tree.ancestors(module).any(|node| node == ancestor)
+    }
+
+    /// An item visible to `from` inside `target`: exported items, plus private
+    /// declarations and imports when `target` is an ancestor of `from` (as in
+    /// Rust's `use super::PrivateType`).
+    fn visible_item(
+        &self,
+        from: NodeId,
+        target: NodeId,
+        name: &str,
+        default: bool,
+    ) -> Option<ItemId> {
+        self.exported_item(target, name, default).or_else(|| {
+            if !self.is_ancestor(target, from) {
+                return None;
+            }
+            self.module_decls
+                .get(&target)
+                .and_then(|decls| decls.get(name))
+                .or_else(|| {
+                    self.module_imports
+                        .get(&target)
+                        .and_then(|imports| imports.get(name))
+                })
+                .copied()
+        })
     }
 
     fn exported_item(&self, module: NodeId, name: &str, default: bool) -> Option<ItemId> {
@@ -341,7 +387,29 @@ impl Resolver {
     /// Bind each `impl` block to its target type, place methods and fields
     /// under their parent, and resolve declared field and return types.
     pub(super) fn bind_types(&mut self, summaries: &[FileSummary]) {
+        // Resolve type aliases (`type A = B`) before binding impls, fields, and
+        // return types so method and field lookups see through aliases.
+        for (index, summary) in summaries.iter().enumerate() {
+            for decl in &summary.decls {
+                if decl.kind != ItemKind::Type {
+                    continue;
+                }
+                let Some(ty) = &decl.type_annotation else {
+                    continue;
+                };
+                let Some(item) = self.item_of(index, decl.local_id) else {
+                    continue;
+                };
+                let module = self.scope_of(index, &decl.scope);
+                if let Some(target) = self.resolve_type_expr_raw(module, ty, None)
+                    && target != item
+                {
+                    self.type_aliases.insert(item, target);
+                }
+            }
+        }
         let mut impl_targets: HashMap<ItemId, Option<ItemId>> = HashMap::new();
+        let mut impl_self_types: HashMap<ItemId, ItemId> = HashMap::new();
         let mut impl_traits: HashMap<ItemId, Option<String>> = HashMap::new();
         let mut impl_is_trait: HashMap<ItemId, bool> = HashMap::new();
         for (index, summary) in summaries.iter().enumerate() {
@@ -353,10 +421,21 @@ impl Resolver {
                     continue;
                 };
                 let module = self.scope_of(index, &decl.scope);
-                let target = decl
+                let impl_package = self.tree.package_of(self.items[item.index()].owner);
+                let resolved_target = decl
                     .impl_target
                     .as_ref()
                     .and_then(|ty| self.resolve_type_expr(module, ty));
+                if let Some(target) = resolved_target {
+                    impl_self_types.insert(item, target);
+                }
+                let target = resolved_target.filter(|&target| {
+                    // Match SCIP's `impls.rs`: only attach an `impl` block
+                    // to a type defined in the same package, so cross-crate
+                    // trait impls (`impl LocalTrait for ForeignType`) do not
+                    // create backwards dependencies from the foreign crate.
+                    self.tree.package_of(self.items[target.index()].owner) == impl_package
+                });
                 if let Some(target) = target {
                     // An `impl` block belongs to the type it implements, so the
                     // graph folds its items into that type's thing.
@@ -392,6 +471,9 @@ impl Resolver {
                         if is_trait {
                             self.items[item.index()].trait_impl = true;
                         }
+                        if let Some(&self_ty) = impl_self_types.get(&parent) {
+                            self.self_types.insert(item, self_ty);
+                        }
                         let Some(target) = impl_targets.get(&parent).copied().flatten() else {
                             continue;
                         };
@@ -422,6 +504,7 @@ impl Resolver {
                     }
                     ItemKind::Variant => {
                         self.items[item.index()].parent = Some(parent);
+                        self.register_member(parent, &decl.name, item, decl.kind);
                     }
                     _ => {}
                 }
@@ -433,9 +516,11 @@ impl Resolver {
                     continue;
                 };
                 let module = self.scope_of(index, &decl.scope);
-                let self_type = self.items[item.index()]
-                    .parent
-                    .filter(|&parent| self.items[parent.index()].kind == ItemKind::Type);
+                let self_type = self.self_types.get(&item).copied().or_else(|| {
+                    self.items[item.index()]
+                        .parent
+                        .filter(|&parent| self.items[parent.index()].kind == ItemKind::Type)
+                });
                 match decl.kind {
                     ItemKind::Field => {
                         let Some(ty) = &decl.type_annotation else {
@@ -460,6 +545,15 @@ impl Resolver {
                             self.resolve_type_expr_with_self(module, ty, self_type)
                         {
                             self.return_types.insert(item, target);
+                        } else if ty.path.is_empty() && !ty.args.is_empty() {
+                            let elems: Vec<Option<ItemId>> = ty
+                                .args
+                                .iter()
+                                .map(|arg| self.resolve_type_expr_with_self(module, arg, self_type))
+                                .collect();
+                            if elems.iter().any(Option::is_some) {
+                                self.return_tuple_types.insert(item, elems);
+                            }
                         }
                     }
                     _ => {}
@@ -486,9 +580,31 @@ impl Resolver {
         self.resolve_type_expr_with_self(module, ty, None)
     }
 
+    /// Follow type aliases (`type A = B`) to the underlying workspace type,
+    /// guarding against cyclic aliases.
+    pub(super) fn resolve_alias(&self, mut item: ItemId) -> ItemId {
+        for _ in 0..16 {
+            match self.type_aliases.get(&item) {
+                Some(&target) if target != item => item = target,
+                _ => break,
+            }
+        }
+        item
+    }
+
     /// Resolve a declared type, substituting `Self` with `self_type` when inside
-    /// a type or `impl` block.
+    /// a type or `impl` block, and following type aliases to their target type.
     pub(super) fn resolve_type_expr_with_self(
+        &self,
+        module: NodeId,
+        ty: &TypeExpr,
+        self_type: Option<ItemId>,
+    ) -> Option<ItemId> {
+        self.resolve_type_expr_raw(module, ty, self_type)
+            .map(|item| self.resolve_alias(item))
+    }
+
+    fn resolve_type_expr_raw(
         &self,
         module: NodeId,
         ty: &TypeExpr,
@@ -681,6 +797,7 @@ impl Resolver {
                 trait_impl: false,
                 takes_self: false,
                 holds_nothing: false,
+                may_escape: false,
             });
             self.module_items.insert(id, item);
         }
@@ -759,7 +876,7 @@ fn is_test_module(name: &str) -> bool {
 }
 
 /// What holds a value and is peeled off a declared type to reach it.
-const HOLDERS: [&str; 27] = [
+const HOLDERS: [&str; 36] = [
     "Optional",
     "List",
     "Dict",
@@ -776,10 +893,19 @@ const HOLDERS: [&str; 27] = [
     "Arc",
     "Rc",
     "RefCell",
+    "Ref",
+    "RefMut",
     "Mutex",
+    "MutexGuard",
     "RwLock",
+    "RwLockReadGuard",
+    "RwLockWriteGuard",
+    "OnceLock",
     "Cell",
     "Vec",
+    "VecDeque",
+    "HashMap",
+    "BTreeMap",
     "Promise",
     "Array",
     "Readonly",
@@ -796,14 +922,17 @@ fn peel_holder(ty: &TypeExpr) -> &TypeExpr {
         let Some(name) = current.path.last().map(String::as_str) else {
             return current;
         };
-        if !HOLDERS.contains(&name) {
+        let inner = if HOLDERS.contains(&name) {
+            match name {
+                "Result" => current.args.first(),
+                "Map" | "HashMap" | "BTreeMap" => current.args.last(),
+                _ if current.args.len() == 1 => current.args.first(),
+                _ => None,
+            }
+        } else if name.ends_with("Map") && current.args.len() == 2 {
+            current.args.last()
+        } else {
             return current;
-        }
-        let inner = match name {
-            "Result" => current.args.first(),
-            "Map" => current.args.last(),
-            _ if current.args.len() == 1 => current.args.first(),
-            _ => None,
         };
         let Some(inner) = inner else {
             return current;

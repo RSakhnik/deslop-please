@@ -274,6 +274,127 @@ impl Resolver {
             }
         }
     }
+
+    /// Conservatively mark fields that syntax-only resolution cannot prove are
+    /// kept inside their type so `field-leak` does not emit false positives:
+    /// 1. Public/exported fields in Rust and Go (explicitly exposed by visibility).
+    /// 2. Any field whose name appears in an unresolved outsider member access
+    ///    within its visibility scope, or whose exposing wrapper name appears
+    ///    in an unresolved outsider call/access.
+    pub(super) fn mark_escaping_fields(&mut self, summaries: &[FileSummary]) {
+        use std::collections::HashMap;
+
+        // Map each field to the bare names of wrappers that expose it
+        // (including forwarders that relay into an accessor or another forwarder).
+        let mut field_wrappers: HashMap<ItemId, Vec<String>> = HashMap::new();
+        for &wrapper_item in self.wrappers.keys() {
+            let bare = self.items[wrapper_item.index()]
+                .name
+                .rsplit("::")
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            if bare.is_empty() {
+                continue;
+            }
+            let mut at = wrapper_item;
+            for _ in 0..256 {
+                match self.wrappers.get(&at) {
+                    Some(Wrapper::Forwarder { target, fields }) => {
+                        for &field in fields {
+                            field_wrappers.entry(field).or_default().push(bare.clone());
+                        }
+                        at = *target;
+                    }
+                    Some(Wrapper::Accessor { lent, copied, .. }) => {
+                        for &field in lent.iter().chain(copied.iter()) {
+                            field_wrappers.entry(field).or_default().push(bare.clone());
+                        }
+                        break;
+                    }
+                    None => break,
+                }
+            }
+        }
+
+        let mut unresolved_by_name: HashMap<&str, Vec<&super::UnresolvedMember>> = HashMap::new();
+        for unresolved in &self.unresolved_members {
+            unresolved_by_name
+                .entry(unresolved.member.as_str())
+                .or_default()
+                .push(unresolved);
+        }
+
+        for (index, summary) in summaries.iter().enumerate() {
+            for decl in &summary.decls {
+                if decl.kind != ItemKind::Field {
+                    continue;
+                }
+                let Some(field) = self.item_of(index, decl.local_id) else {
+                    continue;
+                };
+                if self.items[field.index()].holds_nothing {
+                    continue;
+                }
+                let Some(owner_type) = self.items[field.index()]
+                    .parent
+                    .filter(|&p| self.items[p.index()].kind == ItemKind::Type)
+                else {
+                    continue;
+                };
+                // 1. Exported/public fields in languages with compiler-enforced
+                // field visibility (Rust `pub*`, Go capitalized) cannot be
+                // proven kept by syntax alone.
+                if matches!(
+                    summary.language,
+                    crate::model::Language::Rust | crate::model::Language::Go
+                ) && decl.is_exported
+                {
+                    self.items[field.index()].may_escape = true;
+                    continue;
+                }
+                let field_owner = self.items[field.index()].owner;
+                let field_package = self.tree.package_of(field_owner);
+                // 2. Unresolved direct outsider field access `.field` in scope.
+                let direct_unresolved =
+                    unresolved_by_name
+                        .get(decl.name.as_str())
+                        .is_some_and(|sites| {
+                            sites.iter().any(|site| {
+                                !site.is_call
+                                    && site.holder_type != Some(owner_type)
+                                    && match summary.language {
+                                        crate::model::Language::Rust => {
+                                            self.is_ancestor(field_owner, site.from)
+                                        }
+                                        crate::model::Language::Go => {
+                                            self.tree.package_of(site.from) == field_package
+                                        }
+                                        crate::model::Language::TypeScript
+                                        | crate::model::Language::Python => true,
+                                    }
+                            })
+                        });
+                if direct_unresolved {
+                    self.items[field.index()].may_escape = true;
+                    continue;
+                }
+                // 3. Unresolved outsider access to a wrapper exposing this field.
+                let wrapper_unresolved = field_wrappers.get(&field).is_some_and(|wrapper_names| {
+                    wrapper_names.iter().any(|wname| {
+                        unresolved_by_name.get(wname.as_str()).is_some_and(|sites| {
+                            sites
+                                .iter()
+                                .any(|site| site.holder_type != Some(owner_type))
+                        })
+                    })
+                });
+                if wrapper_unresolved {
+                    self.items[field.index()].may_escape = true;
+                }
+            }
+        }
+    }
 }
 
 /// Whether a written type is `target`, or holds it.
