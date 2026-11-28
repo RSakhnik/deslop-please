@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "deslop-please"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "ignore",
  "oxc_resolver",
