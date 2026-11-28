@@ -12,13 +12,7 @@ An opinionated linter to remove sloppy code. It follows [*A Philosophy of Softwa
 cargo install deslop-please
 ```
 
-Reads Rust, TypeScript, JavaScript, Go and Python in process with Tree-sitter — no compiler, language server, or external toolchain required. It discovers Cargo workspaces from `Cargo.toml`, TypeScript/JavaScript projects with `tsconfig` paths and barrel re-exports through [`oxc_resolver`](https://crates.io/crates/oxc_resolver), Go packages through `go.work`/`go.mod`, and Python modules through `pyproject.toml`/`setup.py` and dotted imports. (There is also a standalone community [port](https://github.com/Bor4brn/deslop-please) for Python/TS/JS.)
-
-A workspace with more than one of them is checked in each language. `--lang` narrows a run to one (`rust`, `typescript`/`ts`/`js`, `go`, `python`/`py`):
-
-```bash
-deslop-please --lang ts
-```
+Supports Rust, TypeScript, JavaScript, Go and Python. More languages are welcome as long as they have a [`tree-sitter`](https://tree-sitter.github.io/tree-sitter/) grammar.
 
 ```bash
 > deslop-please
@@ -36,6 +30,12 @@ error[field-leak]: `RunQueue::items` is known outside `RunQueue`: 4 places in 2 
       kept: limit
 
 deslop-please: 65535 errors, well done!
+```
+
+Pass `--lang` to check one language (`rust`, `typescript`/`ts`/`js`, `go`, `python`/`py`):
+
+```bash
+deslop-please --lang ts
 ```
 
 ### It's not my fault 
