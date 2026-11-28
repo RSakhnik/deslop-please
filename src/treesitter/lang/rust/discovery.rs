@@ -1,5 +1,5 @@
-//! Cargo workspace and Rust module tree discovery, read with `toml` and
-//! Tree-sitter only: no `cargo metadata` subprocess.
+//! Cargo workspace and Rust module tree discovery, read directly from
+//! `Cargo.toml` manifests and source files with `toml` and Tree-sitter.
 //!
 //! A package's crate roots (`lib.rs`, bins, the build script, integration
 //! tests) are the package's modules; each `mod foo;` they declare in turn

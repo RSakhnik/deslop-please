@@ -430,10 +430,10 @@ impl Resolver {
                     impl_self_types.insert(item, target);
                 }
                 let target = resolved_target.filter(|&target| {
-                    // Match SCIP's `impls.rs`: only attach an `impl` block
-                    // to a type defined in the same package, so cross-crate
-                    // trait impls (`impl LocalTrait for ForeignType`) do not
-                    // create backwards dependencies from the foreign crate.
+                    // Only attach an `impl` block to a type defined in the same
+                    // package, so cross-crate trait impls (`impl LocalTrait for
+                    // ForeignType`) do not create backwards dependencies from
+                    // the foreign crate.
                     self.tree.package_of(self.items[target.index()].owner) == impl_package
                 });
                 if let Some(target) = target {
@@ -494,8 +494,8 @@ impl Resolver {
                     }
                     ItemKind::Type => {
                         self.items[item.index()].parent = Some(parent);
-                        // A field or a variant is written inside its type's
-                        // symbol, as SCIP names it: `RunQueue::items`.
+                        // Qualify a field or variant under its owning type:
+                        // `RunQueue::items`.
                         if matches!(decl.kind, ItemKind::Field | ItemKind::Variant) {
                             let type_name = self.items[parent.index()].name.clone();
                             self.items[item.index()].name = format!("{type_name}::{}", decl.name);

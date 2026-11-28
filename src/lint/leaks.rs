@@ -9,8 +9,9 @@
 //! what it is, not on how the struct keeps it. Neither is calling a method
 //! that passes the call on to a field, whose callers never see the field.
 //! Its insiders are its own definition and methods, wherever their `impl`
-//! blocks are, and the things in its tangle. Visibility keywords play no
-//! part.
+//! blocks are, and the things in its tangle. Fields that syntax-only analysis
+//! cannot prove are kept inside their type (`may_escape`) do not count as
+//! kept, though they can still be reported as leaks when another field is kept.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

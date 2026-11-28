@@ -128,7 +128,7 @@ mod tests {
     fn member(model: &Model, type_name: &str, member: &str) -> ItemId {
         let owner = item(model, type_name, ItemKind::Type);
         let field = format!("{type_name}::{member}");
-        // A field is written inside its type's symbol, as SCIP names it;
+        // A field is qualified under its owning type (`RunQueue::items`);
         // a method keeps its bare name.
         model
             .items

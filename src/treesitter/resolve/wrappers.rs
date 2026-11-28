@@ -14,9 +14,8 @@ use crate::treesitter::summary::{CalleeExpr, FileSummary, TypeExpr};
 
 use super::Resolver;
 
-/// What holds a value and is peeled off a field's declared type when checking
-/// that an accessor's signature writes it (the reference implementation's
-/// `HOLDERS`, but with one-argument holders only).
+/// Single-argument holder wrappers peeled off a field's declared type when
+/// checking that an accessor's signature writes it.
 const HOLDERS: [&str; 8] = [
     "Option", "Cell", "RefCell", "Rc", "Arc", "Box", "Mutex", "RwLock",
 ];

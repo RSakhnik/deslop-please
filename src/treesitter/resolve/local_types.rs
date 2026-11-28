@@ -599,8 +599,7 @@ const SCALARS: [&str; 41] = [
 ];
 
 /// Whether `ty` holds only plain data (numbers, text, bytes, optionally inside
-/// `Option`/`Box`/`Vec`, arrays, slices, or tuples of plain data). Matches the
-/// SCIP backend's `Plain::Data` rule.
+/// `Option`/`Box`/`Vec`, arrays, slices, or tuples of plain data).
 pub(super) fn is_plain_data(ty: &TypeExpr) -> bool {
     if ty.path.is_empty() {
         return ty.args.iter().all(is_plain_data);

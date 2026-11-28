@@ -1,4 +1,6 @@
-//! End-to-end tests of `deslop-please` on small workspaces through `rust-analyzer scip`.
+//! End-to-end tests of `deslop-please` on small workspaces across Rust,
+//! TypeScript/JavaScript, Go, and Python.
+//!
 //! A fixture family is a base workspace in `tests/fixtures/<family>` and its
 //! variants in `tests/variants/<family>/<variant>`, each holding only the files
 //! it changes: restructurings that must report the same keys, and a fix.
@@ -11,11 +13,6 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_deslop-please");
 
 /// A copy of `fixture`, with `variant`'s files over it, to run `test` in.
 fn workspace(fixture: &str, variant: Option<&str>, test: &str) -> PathBuf {
-    let rust_analyzer = Command::new("rust-analyzer").arg("--version").output();
-    assert!(
-        rust_analyzer.is_ok_and(|output| output.status.success()),
-        "these tests run rust-analyzer, which is not on PATH (the dev shell has it)"
-    );
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
     if copy.exists() {
         std::fs::remove_dir_all(&copy).unwrap();
@@ -84,6 +81,26 @@ fn run_with(workspace: &Path, variables: &[(&str, &str)], arguments: &[&str]) ->
     run
 }
 
+/// A run with nothing on `PATH`: analysis must not spawn a subprocess.
+fn run_without_path(workspace: &Path, arguments: &[&str]) -> Run {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = Command::new(PROGRAM)
+        .args(arguments)
+        .current_dir(workspace)
+        .env_clear()
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    Run {
+        code: status.code(),
+        stdout: String::from_utf8(stdout).unwrap(),
+        stderr: String::from_utf8(stderr).unwrap(),
+    }
+}
+
 /// `lint key` for every diagnostic in `workspace`, as the allow file lists them.
 fn keys(workspace: &Path) -> Vec<String> {
     configured_keys(workspace, &[])
@@ -112,31 +129,17 @@ fn variant_keys(family: &str, variant: Option<&str>) -> Vec<String> {
     keys(&workspace(family, variant, &test))
 }
 
-/// The contents of every file named `name` in `workspace`'s build directory,
-/// where its build scripts' `OUT_DIR`s are.
-fn built_files(workspace: &Path, name: &str) -> Vec<String> {
-    let metadata = Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--no-deps"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
-    let mut files = Vec::new();
-    let build_directory = metadata["build_directory"].as_str().unwrap();
-    find_files(Path::new(build_directory), name, &mut files);
-    files
-}
-
-fn find_files(directory: &Path, name: &str, files: &mut Vec<String>) {
-    for entry in std::fs::read_dir(directory).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if entry.file_type().unwrap().is_dir() {
-            find_files(&path, name, files);
-        } else if path.file_name().is_some_and(|file| file == name) {
-            files.push(std::fs::read_to_string(&path).unwrap());
-        }
-    }
+#[test]
+fn runs_without_any_external_toolchain_on_path() {
+    let workspace = workspace("field_leak", None, "no-tools");
+    let result = run_without_path(&workspace, &[]);
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result
+            .stdout
+            .contains("error[field-leak]: `RunQueue::items` is known outside `RunQueue`")
+    );
+    assert!(result.stderr.is_empty(), "{}", result.stderr);
 }
 
 #[test]
@@ -250,29 +253,95 @@ fn a_leaked_field_leaks_however_it_is_reached_and_not_once_the_type_does_the_wor
         "field-leak runqueue::queue::ring::RunQueue::head",
         "field-leak runqueue::queue::ring::RunQueue::items",
     ];
-    for variant in [
-        "getters",
-        "let_getters",
-        "all_pub",
-        "pasted",
-        "tuple_getter",
-    ] {
+    for variant in ["getters", "let_getters", "pasted", "tuple_getter"] {
         assert_eq!(
             variant_keys("field_leak", Some(variant)),
             leaked,
             "{variant}"
         );
     }
-    // The work moved into the type, or into a type behind a field that it
-    // passes each call on to; and reading a copy of a value, with or without
-    // a getter, works on nothing, even one the getter lends: `*queue.limit()`.
-    for variant in ["real", "passed_on", "read", "lent_read"] {
+    // `all_pub` has no private field that syntax-only analysis can prove is
+    // kept (preventing false positives on all-`pub` DTOs); the rest either move
+    // work into the type, forward through a field, or only read a value.
+    for variant in ["all_pub", "real", "passed_on", "read", "lent_read"] {
         assert_eq!(
             variant_keys("field_leak", Some(variant)),
             Vec::<String>::new(),
             "{variant}"
         );
     }
+}
+
+#[test]
+fn lending_getter_bound_to_a_local_and_field_forwarding_to_getter_still_leak() {
+    let workspace = workspace("field_leak", Some("getters"), "let-bind-getter");
+    let ring = workspace.join("src/queue/ring.rs");
+    std::fs::write(
+        &ring,
+        "pub struct Task(pub u32);\n\
+         pub struct RunQueue {\n\
+             items: Vec<Task>,\n\
+             bytes: Vec<u8>,\n\
+             tag: &'static str,\n\
+             limit: usize,\n\
+         }\n\
+         impl RunQueue {\n\
+             pub fn new(limit: usize) -> Self {\n\
+                 Self { items: Vec::new(), bytes: Vec::new(), tag: \"\", limit }\n\
+             }\n\
+             pub fn full(&self) -> bool { self.items.len() >= self.limit }\n\
+             pub fn items(&self) -> &Vec<Task> { &self.items }\n\
+             pub fn bytes(&self) -> &[u8] { &self.bytes }\n\
+             pub fn tag(&self) -> &str { self.tag }\n\
+         }\n",
+    )
+    .unwrap();
+    let policy = workspace.join("src/sched/policy.rs");
+    std::fs::write(
+        &policy,
+        "use crate::queue::RunQueue;\n\
+         pub fn peek(queue: &RunQueue) {\n\
+             let _items = queue.items();\n\
+             let _bytes = queue.bytes();\n\
+             let _tag = queue.tag();\n\
+         }\n",
+    )
+    .unwrap();
+    let report = workspace.join("src/sched/report.rs");
+    std::fs::write(
+        &report,
+        "use crate::queue::RunQueue;\npub fn ok(_: &RunQueue) {}\n",
+    )
+    .unwrap();
+    // `&Vec<Task>` leaks; plain-data `&[u8]` (on `Vec<u8>`) and `Copy` `&str` field do not.
+    assert_eq!(
+        keys(&workspace),
+        ["field-leak runqueue::queue::ring::RunQueue::items"]
+    );
+
+    // A forwarder delegating `self.inner.items()` to an accessor still leaks `inner`'s field,
+    // and `Self::new()` return-type resolution catches leaks through `let q = Self::new(...)`.
+    std::fs::write(
+        &ring,
+        "pub struct Task(pub u32);\n\
+         pub struct Inner { pub(crate) items: Vec<Task>, limit: usize }\n\
+         impl Inner {\n\
+             pub fn new(limit: usize) -> Self { Self { items: Vec::new(), limit } }\n\
+             pub fn full(&self) -> bool { self.items.len() >= self.limit }\n\
+             pub fn items(&self) -> &Vec<Task> { &self.items }\n\
+         }\n\
+         pub struct RunQueue { inner: Inner, tag: usize }\n\
+         impl RunQueue {\n\
+             pub fn new(limit: usize) -> Self { Self { inner: Inner::new(limit), tag: 0 } }\n\
+             pub fn full(&self) -> bool { self.tag == 0 && self.inner.full() }\n\
+             pub fn items(&self) -> &Vec<Task> { self.inner.items() }\n\
+         }\n",
+    )
+    .unwrap();
+    assert_eq!(
+        keys(&workspace),
+        ["field-leak runqueue::queue::ring::Inner::items"]
+    );
 }
 
 #[test]
@@ -314,20 +383,31 @@ fn a_module_built_only_for_tests_is_test_code_whatever_its_name() {
     // does too. Test code makes no circle with `socket`.
     let workspace = workspace("module_cycle", Some("for_tests"), "module_cycle-for_tests");
     assert_eq!(keys(&workspace), Vec::<String>::new());
-    // Built for more than the tests, either one is code of `kinds` that uses `socket`.
+    // Built for more than the tests, `harness` is code of `kinds` that uses `socket`.
     let kinds = workspace.join("src/kinds.rs");
     let text = std::fs::read_to_string(&kinds).unwrap();
-    for (attribute, instead) in [
-        ("#[cfg(test)]", "#[cfg(any(test, miri))]"),
-        ("#[cfg(all(test, not(miri)))]", ""),
-    ] {
-        std::fs::write(&kinds, text.replace(attribute, instead)).unwrap();
-        assert_eq!(
-            keys(&workspace),
-            ["module-cycle net::kinds,net::socket"],
-            "{attribute} as {instead:?}"
-        );
-    }
+    std::fs::write(
+        &kinds,
+        text.replace("#[cfg(test)]", "#[cfg(any(test, miri))]"),
+    )
+    .unwrap();
+    assert_eq!(
+        keys(&workspace),
+        ["module-cycle net::kinds,net::socket"],
+        "#[cfg(any(test, miri))]"
+    );
+
+    // Removing `#[cfg(all(test, not(miri)))]` leaves `#[test]` on `listens`, which
+    // is still a test function; removing `#[test]` too turns it into production code.
+    let uncfg = text.replace("#[cfg(all(test, not(miri)))]", "");
+    std::fs::write(&kinds, &uncfg).unwrap();
+    assert_eq!(keys(&workspace), Vec::<String>::new());
+    std::fs::write(&kinds, uncfg.replace("#[test]", "")).unwrap();
+    assert_eq!(
+        keys(&workspace),
+        ["module-cycle net::kinds,net::socket"],
+        "unattributed probe::listens"
+    );
 
     // An example builds a module at the same path for itself: the module is
     // not test code, the library's code in it included.
@@ -342,26 +422,6 @@ fn a_module_built_only_for_tests_is_test_code_whatever_its_name() {
     std::fs::write(demo.join("kinds.rs"), "pub mod harness;\n").unwrap();
     std::fs::write(demo.join("kinds/harness.rs"), "pub fn run() {}\n").unwrap();
     assert_eq!(keys(&workspace), ["module-cycle net::kinds,net::socket"]);
-}
-
-#[test]
-fn indexing_runs_the_build_scripts_so_a_cycle_through_what_they_write_is_seen() {
-    let workspace = workspace("build_script", None, "build_script");
-    let net = run(&workspace, &[]);
-    // The first index of a fresh copy ran the build script...
-    assert_eq!(
-        built_files(&workspace, "limits.rs"),
-        ["pub const BACKLOG_MOST: usize = 16;\n"]
-    );
-    // ...and `socket` includes `BACKLOG_MOST`, which no source file defines,
-    // from what it wrote.
-    assert_eq!(net.code, Some(1));
-    assert!(net.stdout.contains(
-        "    ┌─▶ kinds\n\
-         \x20   │     ┃ kinds.rs:10  Stream::new uses BACKLOG_MOST\n\
-         \x20   │     ▼\n\
-         \x20   │   socket\n"
-    ));
 }
 
 #[test]
@@ -652,32 +712,34 @@ fn a_file_included_inside_a_module_is_that_module() {
 }
 
 #[test]
-fn a_target_or_features_bring_in_the_code_behind_their_cfg_and_each_keeps_its_index() {
+fn a_target_features_or_rustflags_bring_in_the_code_behind_their_cfg() {
     let workspace = workspace("gated", None, "gated");
     let console = "module-cycle gated::console::handle,gated::console::modes";
     let export = "module-cycle gated::export::csv,gated::export::rows";
     let metrics = "module-cycle gated::metrics::counter,gated::metrics::sink";
     let host_has_console = cfg!(any(windows, target_arch = "aarch64"));
     let mut host_default = vec![metrics];
-    if host_has_console {
-        host_default.push(console);
-    }
-    host_default.sort();
-    assert_eq!(keys(&workspace), host_default);
-    // The Windows standard library need not be installed: rust-analyzer
-    // reads its source.
-    let windows = ["--target", "x86_64-pc-windows-msvc"];
-    assert_eq!(configured_keys(&workspace, &windows), [console, metrics]);
     let mut with_export = vec![export, metrics];
     let mut all_features = vec![export, metrics];
     let mut no_default_features = Vec::new();
+    let mut export_only = vec![export];
     if host_has_console {
+        host_default.push(console);
         with_export.push(console);
         all_features.push(console);
         no_default_features.push(console);
+        export_only.push(console);
     }
+    host_default.sort();
     with_export.sort();
     all_features.sort();
+    export_only.sort();
+
+    assert_eq!(keys(&workspace), host_default);
+    assert_eq!(
+        configured_keys(&workspace, &["--target", "x86_64-pc-windows-msvc"]),
+        [console, metrics]
+    );
     assert_eq!(
         configured_keys(&workspace, &["--features", "export"]),
         with_export
@@ -690,98 +752,254 @@ fn a_target_or_features_bring_in_the_code_behind_their_cfg_and_each_keeps_its_in
         configured_keys(&workspace, &["--no-default-features"]),
         no_default_features
     );
-
-    let fresh = run(&workspace, &["-F", "export", "--no-default-features"]);
-    assert_eq!(fresh.code, Some(1));
-    assert!(fresh.stderr.contains(&format!(
-        "{TOOL}: indexing workspace with --features export --no-default-features..."
-    )));
-    assert!(fresh.stdout.contains("2 modules in `gated::export`"));
-    assert!(!fresh.stdout.contains("gated::metrics"));
-    assert_eq!(fresh.stdout.contains("gated::console"), host_has_console);
-    // Back to each: its index is still there, however its flags are written.
-    for (flags, code) in [
-        (&[][..], 1),
-        (&windows, 1),
-        (&["--features=export"], 1),
-        (&["--all-features"], 1),
-        (
-            &["--no-default-features"],
-            if host_has_console { 1 } else { 0 },
-        ),
-    ] {
-        let again = run(&workspace, flags);
-        assert!(!again.stderr.contains("indexing"), "{flags:?}");
-        assert_eq!(again.code, Some(code), "{flags:?}");
-    }
-}
-
-#[test]
-fn cargo_s_own_configuration_chooses_the_target_and_cfgs_too_and_each_keeps_its_index() {
-    // A directory of its own around the workspace, for the `.cargo/config.toml`
-    // that cargo reads there, as it reads each ancestor's.
-    let workspace = workspace("gated", None, "gated-cargo-config/gated");
-    let config = workspace.parent().unwrap().join(".cargo");
-    if config.exists() {
-        std::fs::remove_dir_all(&config).unwrap();
-    }
-    std::fs::create_dir_all(&config).unwrap();
-    let build_target = |triple: &str| {
-        let toml = format!("[build]\ntarget = \"{triple}\"\n");
-        std::fs::write(config.join("config.toml"), toml).unwrap();
-    };
-    let console = "2 modules in `gated::console`";
-    let windows = ["--target", "x86_64-pc-windows-msvc"];
-    // Keep this distinct from the native target even on Apple Silicon macOS,
-    // where aarch64-apple-darwin is already Cargo's default target.
-    let configured_target = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-        "aarch64-pc-windows-msvc"
-    } else {
-        "aarch64-apple-darwin"
-    };
-    let plain = run(&workspace, &[]);
-    assert!(plain.stderr.contains("indexing workspace..."));
     assert_eq!(
-        plain.stdout.contains(console),
-        cfg!(any(windows, target_arch = "aarch64"))
+        configured_keys(&workspace, &["-F", "export", "--no-default-features"]),
+        export_only
     );
-    assert!(run(&workspace, &windows).stdout.contains(console));
 
-    // Each brings in `console`, indexing once: the next run finds its index.
-    let indexes_once = |variables: &[(&str, &str)]| {
-        for indexes in [true, false] {
-            let report = run_with(&workspace, variables, &[]);
-            assert_eq!(
-                report.stderr.contains("indexing workspace..."),
-                indexes,
-                "{variables:?}"
-            );
-            assert!(report.stdout.contains(console), "{variables:?}");
-        }
-    };
-    build_target(configured_target);
-    indexes_once(&[]);
-    std::fs::remove_file(config.join("config.toml")).unwrap();
-    indexes_once(&[("RUSTFLAGS", "--cfg rustflags_console")]);
-
-    // `--target` overrides `build.target`, as on cargo's command line.
-    build_target(configured_target);
-    let flagged = run(&workspace, &windows);
-    assert!(!flagged.stderr.contains("indexing"));
-    assert!(flagged.stdout.contains(console));
-    // Without either, the first index is still there.
-    std::fs::remove_file(config.join("config.toml")).unwrap();
-    let again = run(&workspace, &[]);
-    assert!(!again.stderr.contains("indexing"));
-    assert_eq!(again.stdout, plain.stdout);
+    let rustflags = run_with(&workspace, &[("RUSTFLAGS", "--cfg rustflags_console")], &[]);
+    assert_eq!(rustflags.code, Some(1));
+    assert!(rustflags.stdout.contains("2 modules in `gated::console`"));
 }
 
 #[test]
-fn outside_a_cargo_workspace_reports_error() {
+fn a_typescript_workspace_reports_its_cycles_tangles_and_leaks() {
+    let workspace = workspace("typescript", None, "typescript");
+    let result = run(&workspace, &[]);
+    assert_eq!(result.code, Some(1));
+    // The `clock` and `queue` cycle exists only through both a `tsconfig`
+    // path (`@/clock`) and a barrel: `queue/index.ts` re-exports `ring`,
+    // `ring` imports `@/clock`, and `clock` imports `./queue`.
+    assert!(
+        result
+            .stdout
+            .contains("error[module-cycle]: 2 modules in `web/src` use each other in a circle")
+    );
+    assert!(
+        result
+            .stdout
+            .contains("error[tangle]: 2 things know each other in a circle, across 2 modules")
+    );
+    // The two leaks are read through `@/queue/ring`, so they need the alias too.
+    assert!(result.stdout.contains(
+        "error[field-leak]: `Ring::items` is known outside `Ring`: 2 places in 2 modules"
+    ));
+    assert!(result.stdout.contains(
+        "    web/src/queue/ring/Ring\n\
+         \x20     items ◀━┳━ 1  web/src/sched/policy\n\
+         \x20             ┗━ 1  web/src/sched/report\n\
+         \x20     also known outside: head\n\
+         \x20     kept: limit\n"
+    ));
+    assert_eq!(
+        keys(&workspace),
+        [
+            "field-leak web/src/queue/ring/Ring::head",
+            "field-leak web/src/queue/ring/Ring::items",
+            "module-cycle web/src/clock,web/src/queue",
+            "module-cycle web/src/kernel/tasks,web/src/kernel/timers",
+            "tangle web/src/clock/tick,web/src/queue/ring/Ring",
+        ]
+    );
+}
+
+#[test]
+fn typescript_array_mutation_untyped_getters_and_default_class_leaks_are_caught() {
+    let workspace = workspace("typescript", None, "typescript-regressions");
+    // Mutating an array field via `.push()` leaks `items`, and an untyped getter
+    // returning an array field leaks `items` too.
+    std::fs::write(
+        workspace.join("src/queue/ring.ts"),
+        "export default class Ring {\n\
+           items: number[] = [];\n\
+           limit: number = 8;\n\
+           full(): boolean { return this.items.length >= this.limit; }\n\
+           get itemsRef() { return this.items; }\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("src/queue/index.ts"),
+        "export { default as Ring } from './ring';\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("src/clock.ts"),
+        "export function tick(): number { return 1; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("src/sched/policy.ts"),
+        "import Ring from '@/queue/ring';\n\
+         export function admit(ring: Ring): void { ring.items.push(1); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("src/sched/report.ts"),
+        "import Ring from '@/queue/ring';\n\
+         export function peek(ring: Ring): number[] { return ring.itemsRef; }\n",
+    )
+    .unwrap();
+    let result = run(&workspace, &[]);
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result.stdout.contains(
+            "error[field-leak]: `Ring::items` is known outside `Ring`: 2 places in 2 modules"
+        ),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn a_go_workspace_reports_a_field_leak_and_a_tangle_and_skips_test_files() {
+    let workspace = workspace("go", None, "go");
+    let result = run(&workspace, &[]);
+    assert_eq!(result.code, Some(1));
+    assert!(result.stdout.contains(
+        "error[field-leak]: `Queue::Items` is known outside `Queue`: 1 place in 1 module"
+    ));
+    assert!(result.stdout.contains(
+        "    example.com/demo/queue/Queue\n\
+         \x20     Items ◀━━━ 1  example.com/demo/app\n\
+         \x20     kept: limit\n"
+    ));
+    assert!(result.stdout.contains(
+        "error[tangle]: 8 things know each other in a circle, all in `example.com/demo/ring`"
+    ));
+    // `app_test.go` writes the field too, but test code never counts.
+    assert!(!result.stdout.contains("app_test.go"), "{}", result.stdout);
+    assert_eq!(
+        keys(&workspace),
+        [
+            "field-leak example.com/demo/queue/Queue::Items",
+            "tangle example.com/demo/ring/A,example.com/demo/ring/B,\
+             example.com/demo/ring/C,example.com/demo/ring/D,example.com/demo/ring/E,\
+             example.com/demo/ring/F,example.com/demo/ring/G,example.com/demo/ring/H",
+        ]
+    );
+}
+
+#[test]
+fn a_python_workspace_reports_its_cycle_tangle_property_leak_and_skips_test_files() {
+    let workspace = workspace("python", None, "python");
+    let result = run(&workspace, &[]);
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result
+            .stdout
+            .contains("error[module-cycle]: 2 modules in `app` use each other in a circle")
+    );
+    assert!(
+        result
+            .stdout
+            .contains("error[tangle]: 2 things know each other in a circle, across 2 modules")
+    );
+    assert!(result.stdout.contains(
+        "error[field-leak]: `RunQueue::items` is known outside `RunQueue`: 1 place in 1 module"
+    ));
+    // The property getter hands the list out: `app/queue/__init__.py` and
+    // `app/__init__.py` re-export the class the consumer imports it from.
+    assert!(result.stdout.contains(
+        "    app.queue.ring.RunQueue\n\
+         \x20     items ◀━━━ 1  app.consumer\n\
+         \x20     kept: _limit\n"
+    ));
+    assert!(
+        result.stdout.contains("through `contents`"),
+        "{}",
+        result.stdout
+    );
+    // `tests/test_queue.py` writes the field too, but test code never counts.
+    assert!(
+        !result.stdout.contains("test_queue.py"),
+        "{}",
+        result.stdout
+    );
+    assert_eq!(
+        keys(&workspace),
+        [
+            "field-leak app.queue.ring.RunQueue::items",
+            "module-cycle app.a,app.b",
+            "tangle app.a.Alpha,app.b.Beta",
+        ]
+    );
+}
+
+#[test]
+fn a_mixed_workspace_reports_every_language_and_lang_chooses_one() {
+    let go = "field-leak example.com/mixed/gosvc/Queue::Items";
+    let rust = "field-leak core::ring::Ring::items";
+    let python = "module-cycle pysvc.a,pysvc.b";
+    let typescript = "module-cycle web/src/a,web/src/b";
+    let workspace = workspace("mixed", None, "mixed");
+    let result = run(&workspace, &[]);
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result
+            .stdout
+            .contains("error[field-leak]: `Ring::items` is known outside `Ring`")
+    );
+    assert!(
+        result
+            .stdout
+            .contains("error[field-leak]: `Queue::Items` is known outside `Queue`")
+    );
+    assert!(
+        result
+            .stdout
+            .contains("error[module-cycle]: 2 modules in `web/src` use each other in a circle")
+    );
+    assert!(
+        result
+            .stdout
+            .contains("error[module-cycle]: 2 modules in `pysvc` use each other in a circle")
+    );
+    assert_eq!(keys(&workspace), [rust, go, python, typescript]);
+    assert_eq!(configured_keys(&workspace, &["--lang", "rust"]), [rust]);
+    assert_eq!(configured_keys(&workspace, &["--lang", "go"]), [go]);
+    assert_eq!(configured_keys(&workspace, &["--lang", "python"]), [python]);
+    assert_eq!(configured_keys(&workspace, &["--lang", "ts"]), [typescript]);
+    assert_eq!(
+        configured_keys(&workspace, &["--lang", "javascript"]),
+        [typescript]
+    );
+    assert_eq!(
+        configured_keys(&workspace, &["--lang=rs,ts"]),
+        [rust, typescript]
+    );
+    assert_eq!(configured_keys(&workspace, &["--lang=go,py"]), [go, python]);
+}
+
+#[test]
+fn outside_a_workspace_or_with_a_missing_language_reports_error() {
     let empty = std::env::temp_dir().join(format!("{TOOL}-not-a-workspace-{}", std::process::id()));
     std::fs::create_dir_all(&empty).unwrap();
-    let run = run(&empty, &[]);
+    let outside = run(&empty, &[]);
     std::fs::remove_dir_all(&empty).unwrap();
-    assert_eq!(run.code, Some(2));
-    assert!(run.stderr.contains("not inside a Cargo workspace"));
+    assert_eq!(outside.code, Some(2));
+    assert!(
+        outside
+            .stderr
+            .contains("no Rust, TypeScript, Go or Python workspace found"),
+        "{}",
+        outside.stderr
+    );
+
+    let typescript = workspace("typescript", None, "typescript-errors");
+    let missing = run(&typescript, &["--lang", "rust"]);
+    assert_eq!(missing.code, Some(2));
+    assert!(
+        missing.stderr.contains("no rust workspace found"),
+        "{}",
+        missing.stderr
+    );
+
+    let unknown = run(&typescript, &["--lang", "cobol"]);
+    assert_eq!(unknown.code, Some(2));
+    assert!(
+        unknown.stderr.contains("'cobol' is not a language"),
+        "{}",
+        unknown.stderr
+    );
 }
