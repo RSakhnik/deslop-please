@@ -29,12 +29,8 @@
             inherit system;
             overlays = [ (import rust-overlay) ];
           };
-          # The lints read rust-analyzer's index, so its version is part of what
-          # they report: pinned with the Rust it comes with.
           rustToolchain = pkgs.rust-bin.stable."1.99.0".minimal.override {
             extensions = [
-              "rust-src"
-              "rust-analyzer"
               "clippy"
               "rustfmt"
             ];

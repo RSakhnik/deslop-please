@@ -1,16 +1,13 @@
-//! Architectural linter for Rust workspaces: enforces deep modules and narrow
-//! interfaces, working like `cargo check` / `cargo clippy`.
+//! Architectural linter for Rust, TypeScript/JavaScript, Go, and Python
+//! workspaces: enforces deep modules and narrow interfaces.
 
 mod allow;
 mod configuration;
 mod format;
 mod graph;
-mod indexing;
 mod lint;
 mod model;
-mod scip;
 mod treesitter;
-mod workspace;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -18,8 +15,7 @@ use std::process::ExitCode;
 
 use allow::AllowList;
 use configuration::Configuration;
-use model::{Language, Model};
-use workspace::Workspace;
+use model::Language;
 
 pub const TOOL: &str = env!("CARGO_BIN_NAME");
 
@@ -45,30 +41,11 @@ enum OutputFormat {
     Sarif,
 }
 
-/// Where the model comes from: rust-analyzer's SCIP index, or the in-process
-/// Tree-sitter backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Backend {
-    Scip,
-    TreeSitter,
-}
-
-impl Backend {
-    fn parse(value: &str) -> Option<Backend> {
-        match value {
-            "scip" => Some(Backend::Scip),
-            "tree-sitter" => Some(Backend::TreeSitter),
-            _ => None,
-        }
-    }
-}
-
 struct Options {
     scope: Option<String>,
     allow: Option<PathBuf>,
     update_allow: Option<PathBuf>,
     format: OutputFormat,
-    backend: Backend,
     /// The languages to read; every one the workspace has, if empty.
     languages: Vec<Language>,
     configuration: Configuration,
@@ -78,9 +55,9 @@ fn usage() -> String {
     format!(
         "\
 usage: {TOOL} [crate_or_mod] [--allow <path>] [--update-allow <path>]
-       [--backend <scip|tree-sitter>] [--lang <rust|typescript|go|python>]
-       [--target <triple>] [-F, --features <features>] [--all-features]
-       [--no-default-features] [--json | --sarif]
+       [--lang <rust|typescript|go|python>] [--target <triple>]
+       [-F, --features <features>] [--all-features] [--no-default-features]
+       [--json | --sarif]
 
 Runs architectural lints (module-cycle, tangle, field-leak, shallow-module,
 wide-directory, long-file) on the Rust, TypeScript/JavaScript, Go and Python
@@ -90,8 +67,6 @@ options:
   <crate_or_mod>               check only one crate, package, or module
   --allow <path>               suppress listed existing debt; new errors still fail
   --update-allow <path>        write current diagnostics to <path>
-  --backend <name>             read the workspace with `scip` (rust-analyzer,
-                               the default) or `tree-sitter` (no rust-analyzer)
   --lang <lang>                read only this language: `rust`, `typescript`
                                (`ts`, `js`, `javascript`), `go`, or `python`
                                (`py`); may be given more than once; the default
@@ -101,18 +76,17 @@ options:
   -V, --version                print the version and exit
   -h, --help                   print this help and exit
 
-configuration, as `cargo check --workspace` takes it:
+Rust configuration, as `cargo check --workspace` takes it:
   --target <triple>            check for the target triple, not the host's
   -F, --features <features>    space or comma separated list of features to
                                activate; may be given more than once
   --all-features               activate all features of every member
   --no-default-features        do not activate the `default` feature
 
-A run checks one configuration: the host's target with default features,
-unless these flags or cargo's own configuration (`build.target`, `RUSTFLAGS`)
-choose another. Code behind a `cfg` that it leaves off, such as a
-`#[cfg(windows)]` module on Linux, is not checked: run once for each
-configuration that matters.
+A run checks one Rust configuration: the host's target with default features,
+unless these flags or `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` choose another.
+Code behind a `cfg` that it leaves off, such as a `#[cfg(windows)]` module on
+Linux, is not checked: run once for each configuration that matters.
 
 A flag's value is the next word, or follows `=`: `--target=<triple>`.
 "
@@ -120,10 +94,9 @@ A flag's value is the next word, or follows `=`: `--target=<triple>`.
 }
 
 /// The flags, and whether each takes a value. `-F` is `--features`.
-const FLAGS: [(&str, bool); 10] = [
+const FLAGS: [(&str, bool); 9] = [
     ("--allow", true),
     ("--update-allow", true),
-    ("--backend", true),
     ("--lang", true),
     ("--target", true),
     ("--features", true),
@@ -143,7 +116,6 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
         allow: None,
         update_allow: None,
         format: OutputFormat::Text,
-        backend: Backend::Scip,
         languages: Vec::new(),
         configuration: Configuration::default(),
     };
@@ -185,14 +157,6 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
                     return Err("'--update-allow' needs a path".to_owned());
                 }
                 options.update_allow = Some(PathBuf::from(value));
-            }
-            "--backend" => {
-                if value.is_empty() {
-                    return Err("'--backend' needs a value".to_owned());
-                }
-                options.backend = Backend::parse(value).ok_or_else(|| {
-                    format!("'{value}' is not a backend: use 'scip' or 'tree-sitter'")
-                })?;
             }
             "--lang" => {
                 if value.is_empty() {
@@ -241,17 +205,6 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
                 return Err("'--sarif' and '--update-allow' cannot be given together".to_owned());
             }
         }
-    }
-    if options.backend == Backend::Scip
-        && let Some(language) = options
-            .languages
-            .iter()
-            .find(|&&language| language != Language::Rust)
-    {
-        return Err(format!(
-            "'--lang {}' needs '--backend tree-sitter': the scip backend reads Rust only",
-            language.name()
-        ));
     }
     Ok(options)
 }
@@ -304,7 +257,9 @@ fn main() -> ExitCode {
 }
 
 fn run(options: Options) -> Result<bool, Error> {
-    let model = load_model(&options)?;
+    let directory = std::env::current_dir()
+        .map_err(|e| Error::new(format!("cannot read current directory: {e}")))?;
+    let model = treesitter::build(&directory, &options.configuration, &options.languages)?;
     let scope = match &options.scope {
         Some(query) => Some(
             lint::resolve_node(&model, query)
@@ -343,23 +298,6 @@ fn run(options: Options) -> Result<bool, Error> {
         OutputFormat::Sarif => print!("{}", format::render_sarif(&reported)),
     }
     Ok(reported.is_empty())
-}
-
-fn load_model(options: &Options) -> Result<Model, Error> {
-    match options.backend {
-        Backend::Scip => {
-            let workspace = Workspace::discover()?;
-            let bytes = indexing::index(&workspace, &options.configuration)?;
-            let index = scip::read(&bytes)
-                .map_err(|e| Error::new(format!("rust-analyzer's index: {e}")))?;
-            model::build(&index, &workspace)
-        }
-        Backend::TreeSitter => {
-            let directory = std::env::current_dir()
-                .map_err(|e| Error::new(format!("cannot read current directory: {e}")))?;
-            treesitter::build(&directory, &options.configuration, &options.languages)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -436,29 +374,13 @@ mod tests {
     }
 
     #[test]
-    fn the_backend_defaults_to_scip_and_tree_sitter_can_be_chosen() {
-        assert_eq!(parsed(&["my-crate"]).unwrap().backend, Backend::Scip);
-        let spaced = parsed(&["--backend", "tree-sitter", "my-crate"]).unwrap();
-        assert_eq!(spaced.backend, Backend::TreeSitter);
-        assert_eq!(spaced.scope.as_deref(), Some("my-crate"));
-        let joined = parsed(&["--backend=tree-sitter"]).unwrap();
-        assert_eq!(joined.backend, Backend::TreeSitter);
-        assert_eq!(
-            parsed(&["--backend", "scip"]).unwrap().backend,
-            Backend::Scip
-        );
-    }
-
-    #[test]
     fn languages_are_named_by_flag_aliases() {
         assert!(parsed(&["my-crate"]).unwrap().languages.is_empty());
         assert_eq!(
-            parsed(&["--lang=javascript", "--backend", "tree-sitter"])
-                .unwrap()
-                .languages,
+            parsed(&["--lang=javascript"]).unwrap().languages,
             [Language::TypeScript]
         );
-        let both = parsed(&["--lang", "rs,ts", "--backend", "tree-sitter"]).unwrap();
+        let both = parsed(&["--lang", "rs,ts"]).unwrap();
         assert_eq!(both.languages, [Language::Rust, Language::TypeScript]);
         assert_eq!(
             parsed(&["--lang", "rust", "--lang", "rs"])
@@ -467,33 +389,15 @@ mod tests {
             [Language::Rust]
         );
         assert_eq!(
-            parsed(&["--lang=golang,py", "--backend", "tree-sitter"])
+            parsed(&["--lang=golang,py"]).unwrap().languages,
+            [Language::Go, Language::Python]
+        );
+        assert_eq!(
+            parsed(&["--lang", "go", "--lang", "python"])
                 .unwrap()
                 .languages,
             [Language::Go, Language::Python]
         );
-        assert_eq!(
-            parsed(&[
-                "--lang",
-                "go",
-                "--lang",
-                "python",
-                "--backend",
-                "tree-sitter"
-            ])
-            .unwrap()
-            .languages,
-            [Language::Go, Language::Python]
-        );
-    }
-
-    #[test]
-    fn a_language_other_than_rust_needs_the_tree_sitter_backend() {
-        let error = parsed(&["--lang", "ts"]).err().unwrap();
-        assert!(error.contains("--backend tree-sitter"), "{error}");
-        let options = parsed(&["--lang", "ts", "--backend", "tree-sitter"]).unwrap();
-        assert_eq!(options.backend, Backend::TreeSitter);
-        assert!(parsed(&["--lang", "rust"]).is_ok());
     }
 
     #[test]
@@ -512,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn two_targets_are_an_error_since_rust_analyzer_indexes_one() {
+    fn two_targets_are_an_error() {
         let two = [
             "--target",
             "aarch64-apple-darwin",
@@ -532,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn what_cargo_would_reject_is_an_error() {
+    fn invalid_flags_are_an_error() {
         for words in [
             &["--target"][..],
             &["--target="],
@@ -550,15 +454,11 @@ mod tests {
             &["--release"],
             &["-p", "my-crate"],
             &["my-crate", "other-crate"],
-            &["--backend"],
-            &["--backend="],
-            &["--backend", "rust-analyzer"],
+            &["--backend", "tree-sitter"],
             &["--lang"],
             &["--lang="],
             &["--lang", "cobol"],
             &["--lang", "auto"],
-            &["--backend", "scip", "--backend", "tree-sitter"],
-            &["--backend", "tree-sitter", "--backend=tree-sitter"],
         ] {
             assert!(parsed(words).is_err(), "{words:?}");
         }

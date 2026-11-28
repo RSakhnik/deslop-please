@@ -1,12 +1,12 @@
-//! The Tree-sitter backend: a Cargo, TypeScript, Go, or Python workspace is
-//! read with `toml`, `serde_json`, and `tree-sitter` alone, without `cargo
-//! metadata`, `rust-analyzer`, or a language toolchain, and resolved into the
-//! same [`Model`] the SCIP backend builds.
+//! In-process workspace loader: a Cargo, TypeScript/JavaScript, Go, or Python
+//! workspace is read with `toml`, `serde_json`, and `tree-sitter` alone — no
+//! external compiler, language server, or toolchain subprocess — and resolved
+//! into a [`Model`].
 //!
-//! The pipeline is the SCIP one in miniature: discovery walks the manifests
-//! and package or module declarations into a module tree, extraction reads
-//! every file into a [`summary::FileSummary`] in parallel, and resolution
-//! turns the summaries into items, references and wrappers.
+//! The pipeline has three stages: discovery walks the manifests and package or
+//! module declarations into a module tree, extraction parses every file into a
+//! [`summary::FileSummary`] in parallel, and resolution turns the summaries
+//! into items, references and wrappers.
 
 mod lang;
 mod query;
@@ -31,8 +31,7 @@ use crate::treesitter::lang::{LanguageFrontend, WorkspaceLayout};
 /// languages in `languages`: every language it has, if that is empty.
 ///
 /// The frontends read the manifests and sources themselves: nothing here
-/// runs a subprocess, so the backend works without `rust-analyzer`, `node`,
-/// or a toolchain on `PATH`.
+/// runs a subprocess, so analysis works without any toolchain on `PATH`.
 pub fn build(
     start: &Path,
     configuration: &Configuration,

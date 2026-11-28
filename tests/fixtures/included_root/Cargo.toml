@@ -3,8 +3,7 @@ name = "wt"
 version = "0.1.0"
 edition = "2024"
 
-# `git-wt` sorts first, and rust-analyzer gives `src/main.rs` the module its
-# `include!` is in.
+# `git-wt` sorts first and `include!`s `src/main.rs`, the root of `wt`.
 [[bin]]
 name = "wt"
 path = "src/main.rs"

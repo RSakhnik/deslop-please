@@ -4,7 +4,7 @@
 //! once for a test build. A module that only the test build compiles is test
 //! code; a module no build compiles is skipped entirely. Custom `--cfg` flags
 //! are read from `CARGO_ENCODED_RUSTFLAGS` / `RUSTFLAGS`, and unknown
-//! predicates evaluate to false (matching `rustc` and `rust-analyzer`).
+//! predicates evaluate to false (matching `rustc`).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
