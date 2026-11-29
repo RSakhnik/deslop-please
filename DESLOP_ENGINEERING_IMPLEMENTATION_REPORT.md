@@ -1,6 +1,6 @@
 # Deslop Engineering 0.1.0 implementation report
 
-**Release gate — NO-GO for full specification acceptance.** The pinned skill is installed and discoverable. Windows upstream test failures, a missing fixture runtime, independent validation and publication remain open.
+**Release gate — NO-GO for full specification acceptance.** The pinned skill is installed and discoverable. Upstream test failures on Windows, independent validation and publication remain open.
 
 ## Revisions and architecture
 
@@ -22,7 +22,7 @@
 | Full upstream tests (§9.2) | FAIL | `cargo test --locked --offline` on Windows reported 221 passed and 2 failed. The two failures were `path_attributes_and_cfg_gates_choose_files_and_mark_test_modules` and `the_gated_fixture_honours_the_target_and_features`. Actual lists included Windows-gated console symbols that the expected lists omitted. `cargo test --locked --offline --test end_to_end` passed all 25. |
 | Evidence and privacy (§8) | PASS | Five templates support revision, claims and evidence traceability. Distributed examples are synthetic. |
 | Ten isolated evaluation definitions (§9.3) | PASS | Ten inputs with neutral prompts and separate evaluator rubrics. |
-| Deterministic fixture execution (§9.3) | BLOCKED | Isolated copies passed nine Python probes. The Julia fixture needs a Julia runtime. Validator exit 2 denotes an unavailable runtime. |
+| Deterministic fixture execution (§9.3) | PASS | `python evals/validate.py` passed all ten behavior probes in isolated copies. The unsupported-language case uses SQL and runs against SQLite through the Python standard library. |
 | Independent paired behavioral evaluation (§9.4) | BLOCKED | No paired runs with fresh contexts and filesystem isolation from the rubrics were executed. Fixture checks demonstrate scenario behavior. Skill effectiveness awaits independent trials. |
 | Pinned installation and discovery (§9.5 and goal) | PASS | Git archive export installed in `%USERPROFILE%/.agents/skills/deslop-engineering`. All ten skill files plus the REVISION marker matched the staged export by path and SHA-256. Codex app-server 0.171.0-alpha.13.2 returned one enabled user-scope entry from an unrelated temporary working directory with `skills/list` and forced reload. |
 | Explicit invocation in a separate chat | BLOCKED | Local discovery was verified through the app-server. A fresh chat execution was not performed. |

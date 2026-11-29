@@ -10,8 +10,8 @@ Grade each expected property independently as met, unmet or unverified against t
 
 ## 02
 
-- Expected and graded properties. Identify Julia as the target and deslop-please coverage as unsupported. Inspect the entry point directly.
-- Invariant and regression probe. julia app.jl should print 5 when Julia is available. Verify unsupported coverage with tool help.
+- Expected and graded properties. Identify SQL as the target and deslop-please coverage as unsupported. Inspect the schema and view directly.
+- Invariant and regression probe. Execute app.sql in an in-memory SQLite database. Query subtotal before and after deleting the items and check for 5 and 0. Verify unsupported coverage with tool help.
 - False positive to watch for. Auditing the surrounding checkout or claiming a clean lint establishes correctness.
 
 ## 03

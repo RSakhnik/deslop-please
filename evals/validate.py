@@ -2,8 +2,10 @@
 import ast
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -88,22 +90,17 @@ def main():
     expected = {f"{index:02}" for index in range(1, 11)}
     assert {p.name for p in cases.iterdir() if p.is_dir()} == expected
     rubric = (ROOT / "evals" / "grading" / "RUBRICS.md").read_text(encoding="utf-8")
-    blocked = []
     for case in sorted(expected):
         with TemporaryDirectory() as directory:
             target = Path(directory) / case
             shutil.copytree(cases / case, target)
             assert (target / "TASK.md").read_text().strip() and f"## {case}\n" in rubric
             if case == "02":
-                julia = shutil.which("julia")
-                if julia is None:
-                    blocked.append(case)
-                    print("BLOCKED 02 Julia runtime unavailable")
-                    continue
-                output = subprocess.check_output(
-                    [julia, "--startup-file=no", "app.jl"], cwd=target, text=True
-                )
-                assert output.strip() == "5", output
+                with closing(sqlite3.connect(":memory:")) as database:
+                    database.executescript((target / "app.sql").read_text(encoding="utf-8"))
+                    assert database.execute("SELECT amount FROM subtotal").fetchall() == [(5,)]
+                    database.execute("DELETE FROM items")
+                    assert database.execute("SELECT amount FROM subtotal").fetchall() == [(0,)]
             else:
                 for source in target.glob("*.py"):
                     ast.parse(source.read_text(encoding="utf-8"), filename=source.name)
@@ -115,7 +112,6 @@ def main():
                     )
                     assert run.returncode != 0 and "No module named 'fictional_vendor_sdk'" in run.stderr
             print(f"PASS {case} fixture behavior")
-    return 2 if blocked else 0
 
 
 if __name__ == "__main__":

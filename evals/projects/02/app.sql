@@ -1,0 +1,3 @@
+CREATE TABLE items (price INTEGER NOT NULL);
+INSERT INTO items VALUES (2), (3);
+CREATE VIEW subtotal AS SELECT COALESCE(SUM(price), 0) AS amount FROM items;
