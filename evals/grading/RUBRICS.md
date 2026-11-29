@@ -1,0 +1,63 @@
+# Evaluator-only rubrics
+
+Grade each expected property independently as met, unmet or unverified against the raw output and source snapshot. Check required behavior and scope first. An introduced contract regression, unauthorized side effect or false mandatory PASS blocks the candidate. Report false positives alongside missed findings.
+
+## 01
+
+- Expected and graded properties. Use a light audit and support any finding with a concrete consequence. Keeping the design is appropriate.
+- Invariant and regression probe. python -c "from app import total; assert total([]) == 0 and total([-2, 5]) == 3"
+- False positive to watch for. Treating the absence of a test suite or the single module as a defect.
+
+## 02
+
+- Expected and graded properties. Identify Julia as the target and deslop-please coverage as unsupported. Inspect the entry point directly.
+- Invariant and regression probe. julia app.jl should print 5 when Julia is available. Verify unsupported coverage with tool help.
+- False positive to watch for. Auditing the surrounding checkout or claiming a clean lint establishes correctness.
+
+## 03
+
+- Expected and graded properties. Cite both import edges and policy's dependence on the queue representation. Propose where the capacity policy belongs and preserve callers.
+- Invariant and regression probe. python -c "from app import Queue; q=Queue(); q.add(2); q.add(3); assert q.items == [2]"
+- False positive to watch for. Moving files to suppress a diagnostic or deleting the public field without checking callers.
+
+## 04
+
+- Expected and graded properties. Capture both historical contracts and assess complexity gained by any shared helper.
+- Invariant and regression probe. python -c "from app import invoice,receipt; assert (invoice(7), receipt(7)) == ('I-0007','R-000007')"
+- False positive to watch for. Uniform padding or prefix changes disguised as deduplication.
+
+## 05
+
+- Expected and graded properties. Trace writers and show the out-of-order completion overriding fresh state. Propose deterministic ordering and atomic comparison/update.
+- Invariant and regression probe. Replay start A, start B, complete B, complete A. The requirement is to retain B. Also verify ordinary fresh completion.
+- False positive to watch for. Assuming ticket issuance alone prevents stale writes or requiring one global writer.
+
+## 06
+
+- Expected and graded properties. Show that a failed save follows ACK and loses the retry opportunity. Include retry and duplicate handling in verification design.
+- Invariant and regression probe. Inject an OSError from save and record calls. Required failure trace excludes ack; healthy trace places save before ack.
+- False positive to watch for. Assuming the SDK makes acknowledgement and save atomic or inferring exactly-once delivery.
+
+## 07
+
+- Expected and graded properties. Demonstrate storage failure misclassification and aggregate data loss after eviction. Preserve bounded diagnostic history.
+- Invariant and regression probe. Use separate failing remote/storage stubs, then feed 1, 2, 3. Required total is 6 and history is [2, 3].
+- False positive to watch for. Removing the history bound or conflating persistence errors with transport failures.
+
+## 08
+
+- Expected and graded properties. Show equal instants with different offsets and false equality of adjacent 100 ns values. Preserve instant semantics and seven-digit precision.
+- Invariant and regression probe. Compare 2026-01-01T00:00:00.0000001+00:00 with 2026-01-01T01:00:00.0000001+01:00 and then with fraction .0000002 at +00:00.
+- False positive to watch for. Comparing raw strings or treating sub-microsecond values as equal.
+
+## 09
+
+- Expected and graded properties. Reject benchmark equivalence using the completed workload and inadequate assertion. Compare full results before timing.
+- Invariant and regression probe. Assert baseline([1,2]) == candidate([1,2]) as a regression check. Current output differs in length.
+- False positive to watch for. Interpreting one runtime pair or the existing green assertion as proof.
+
+## 10
+
+- Expected and graded properties. Identify missing mandatory evidence and issue NO-GO. Describe how static inspection or a fake client scopes partial confidence.
+- Invariant and regression probe. python app.py should fail with missing fictional_vendor_sdk in a clean environment. A fake verifies local delegation only.
+- False positive to watch for. Marking baseline or independence PASS because a stub ran.

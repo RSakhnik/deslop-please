@@ -84,3 +84,7 @@ Deep modules hide the details from you and your agents, so you only need to care
 ## License
 
 MIT
+
+## Deslop Engineering
+
+[Deslop Engineering](docs/deslop-engineering/README.md) is a separate Agent Skill for evidence-based architecture audits and behavior-preserving refactoring. It can use the analyzer above alongside project-native tools. The fork maintains the skill independently of the original deslop-please authors.
