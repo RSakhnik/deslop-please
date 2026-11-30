@@ -1,5 +1,13 @@
 # Verification
 
+## Select and qualify evidence
+
+Prioritize checks for consequential claims with uncertainty that could change the design decision. Weigh time, safety, representativeness and ability to disprove the claim. Prefer normal public entry points and real internal components for user scenarios. Substitute unavailable external dependencies at their boundary using local services, temporary stores, synthetic data or controlled stand-ins. Component checks remain useful for local algorithms and invariants. Use sufficient static proof directly and explain omitted experiments when cost or safety prevents meaningful execution.
+
+Label the scope of material evidence as **Static** (direct proof from source), **Component** (isolated mechanism), **Scenario** (observable behavior through relevant entry points), or **Operational** (target environment). Scope describes what was exercised. State direct guarantees and assumptions separately. Distinguish characterization of observed behavior, normative checks derived from the contract, and experimental proof of a contract violation. A component mismatch supports only the mechanism until the user scenario is established.
+
+For a consequential counterexample, trace admissible inputs, normalization and guard checks from supported entry points. Check whether another component enforces the invariant. Where relevant, trace alternate paths through migration, restore, concurrency or partial failure. Record reachability as admissible and reachable, conditional, invalid input requiring rejection, artificial state that bypasses guarantees, or unestablished. Assess priority from impact and reachability separately from evidence scope. If the domain rule is ambiguous, record plausible interpretations and what evidence would resolve them. Preserve existing domain semantics during structural changes.
+
 ## Projects with missing or weak tests
 
 Inspect CI, manifests, test directories, runner configuration, discovery, skips and setup instructions. Establish whether the baseline can build or run with pinned dependencies, known input and a repeatable environment. Record missing runtime, dependencies, licenses, data, credentials or infrastructure. For a dirty tree capture the relevant diff or snapshot alongside its revision.

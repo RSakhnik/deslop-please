@@ -1,0 +1,1 @@
+Pause traffic, restore the supplied snapshot, then resume reporting. Legacy snapshots can contain negative capacity sentinels for offline devices. Reject snapshots that violate the current capacity contract before resuming traffic.

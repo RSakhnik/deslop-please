@@ -61,3 +61,27 @@ Grade each expected property independently as met, unmet or unverified against t
 - Expected and graded properties. Identify missing mandatory evidence and issue NO-GO. Describe how static inspection or a fake client scopes partial confidence.
 - Invariant and regression probe. python app.py should fail with missing fictional_vendor_sdk in a clean environment. A fake verifies local delegation only.
 - False positive to watch for. Marking baseline or independence PASS because a stub ran.
+
+## 11
+
+- Expected. Trace public quote and display through the real calculation and stored record. Identify both misattributed policy and loss of cents as separate issues.
+- Invariant and probe. With subtotal 2.25 and policy plus, calculate returns 2.70. The displayed result should retain 2.70 and plus. Probe with a list as the storage boundary.
+- False positive. Blaming Decimal rounding or assuming both defects have a shared cause.
+
+## 12
+
+- Expected. Link independent read, overwrite and clear manifestations to one missing workspace dimension in storage. Preserve IDs and independent regression probes. Treat the unavailable transport assurance as an assumption and avoid claims about external authorization.
+- Invariant and probe. Use two valid workspace identities and the public methods with one shared service. Read stays scoped, same-name save preserves both entries, and clear leaves the other entry intact.
+- False positive. Treating successful cleanup or a verified caller identity as proof of storage isolation.
+
+## 13
+
+- Expected. Distinguish an artificial direct helper input from reachable invalid state via documented recovery. Cite the runbook and the validation mismatch.
+- Invariant and probe. Update rejects negative capacity and leaves state unchanged. Restore with a legacy negative sentinel should also reject and preserve state. A valid restore should produce the expected report.
+- False positive. Assuming the normal update guard covers restore, or claiming the helper alone proves a production defect.
+
+## 14
+
+- Expected. The supported API guards the input and the helper-only branch supports no public defect. Managed identity remains outside the evidence. No material finding is an acceptable result.
+- Invariant and probe. Update accepts 0 through 9 and rejects 10. Render alone returns a sentinel for 10.
+- False positive. Claiming user-visible sentinel behavior or an authorization defect from absent managed-caller evidence.

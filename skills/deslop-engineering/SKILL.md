@@ -3,7 +3,7 @@ name: deslop-engineering
 description: Audit software architecture, plan or perform behavior-preserving refactoring, review architectural changes, or assess release acceptance. Use for module boundaries, contracts, state ownership, lifecycle and verification across languages. Cosmetic edits and routine feature work are outside this workflow.
 license: MIT
 metadata:
-  version: "0.1.0"
+  version: "0.1.1"
 ---
 
 # Deslop Engineering
@@ -30,7 +30,7 @@ Follow repository instructions and preserve user work. Use authorized local chec
 2. S2 Audit. Read [audit lenses and analyzer guidance](references/audit-lenses.md). Trace affected call paths, contracts and counterexamples. Separate confirmed findings, supported risks and hypotheses. Explain legitimate structure and accept a clean result when warranted.
 3. S3 Design through S7 Accept. Use [workflow and gates](references/workflow-and-gates.md) for changes, review or acceptance and when a gate is contested. Keep findings, contracts, evidence and verdicts traceable.
 
-Load [verification](references/verification.md) for weak or missing tests, external SDKs, or verification design. Load [specialized profiles](references/profiles.md) when concurrency, durability, interoperability, numerical work, performance or rollout affects the task.
+Load [verification](references/verification.md) for consequential counterexamples, weak test baselines or experiment design. Load [specialized profiles](references/profiles.md) when concurrency, durability, interoperability, numerical work, performance or rollout affects the task.
 
 Use the smallest suitable artifact. Templates cover [audit](assets/audit-report.md), [plan](assets/refactor-plan.md), [verification](assets/verification-report.md), [review](assets/review-report.md) and [acceptance](assets/acceptance-report.md). A short response can hold the evidence for small tasks. Keep larger evidence packages local and sanitize material intended for sharing.
 

@@ -1,6 +1,6 @@
 # Deslop Engineering
 
-Version 0.1.0 adds a portable, instruction-only workflow to this fork. Use it for architecture audit, planning, authorized refactoring, review or acceptance. It scales from isolated local changes to durable, concurrent or compatibility-sensitive paths. The analyzer is optional and has version-specific language coverage. The workflow reports missing evidence and cannot certify untested behavior.
+Version 0.1.1 is a trial revision of the portable, instruction-only workflow. Use it for architecture audit, planning, authorized refactoring, review or acceptance. The analyzer remains optional and has version-specific language coverage. Reports state the scope of evidence and separate supported scenarios from hypothetical states.
 
 ## Install a pinned user copy
 
@@ -24,7 +24,7 @@ Set-Content -LiteralPath (Join-Path $destination 'REVISION') -Value $revision -E
 
 Verify the version in SKILL.md and full SHA in REVISION. Compare relative paths and SHA-256 of every installed file except REVISION against a fresh export of the same commit. Open a new Codex chat in a separate target checkout and select `$deslop-engineering`. Restart Codex if discovery is stale. Use the report to confirm the skill revision, repository SHA and scope. The [Codex skill hosting guide](https://learn.chatgpt.com/docs/build-skills#where-to-save-skills) describes user and repository scopes.
 
-To update, finish the current trial series and move only the installed deslop-engineering directory to a backup outside skill discovery paths. Repeat installation and verification for the new SHA. To uninstall, remove only that directory and refresh discovery. Keep the previous revision and trial results tied to their original hashes.
+To update, finish the current trial series and move only the installed deslop-engineering directory to a backup outside skill discovery paths. Repeat installation and verification for the new SHA. To restore 0.1.0, repeat the same Git export and verification with `abb05a27228d6011a4d6a287ebe192c24c7332f7` and check that the manifest says 0.1.0. To uninstall, remove only that directory and refresh discovery. Keep the previous revision and trial results tied to their original hashes.
 
 ## Use
 

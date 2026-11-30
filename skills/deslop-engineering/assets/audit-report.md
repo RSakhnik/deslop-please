@@ -8,7 +8,7 @@
 - Current architecture and dependency direction, responsibilities, relevant state owners and lifecycle transitions
 - Gate evidence and priority of follow-up, including bounded safe refactoring options
 
-| Finding and lens | Revision/path/symbol or lines | Contract and consequence | Severity and evidence status | Static proof or observed result | Reproduction and disposition |
+| Finding and lens | Revision/path/symbol or lines | Contract and consequence | Severity and claim status | Evidence scope, result and assumptions | Reachability, related findings and disposition |
 | --- | --- | --- | --- | --- | --- |
 
-Distinguish verified experiments, static evidence and claims blocked by current conditions. Identify unrun checks and attach local evidence when warranted.
+For a substantial High audit, include lens, scope, review status and limits for A01–A10. Attach local evidence when warranted.

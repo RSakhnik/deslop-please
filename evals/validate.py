@@ -72,12 +72,57 @@ class FakeClient:
         return key
 assert read_snapshot(FakeClient(), 'sample') == 'sample'
 """,
+    "11": """
+from decimal import Decimal
+from app import calculate, display, quote
+assert calculate('2.25', 'plus') == Decimal('2.70')
+store = []
+quote('2.25', 'plus', store)
+assert store == [(Decimal('2.70'), 'basic')]
+assert display(store[0]) == {'amount': 2, 'policy': 'basic'}
+""",
+    "12": """
+from app import PreviewService
+p = PreviewService()
+p.save('a', 'draft', 'first')
+assert p.read('b', 'draft') == 'first'
+p.save('b', 'draft', 'second')
+assert p.read('a', 'draft') == 'second'
+p.clear('b', 'draft')
+assert p.read('a', 'draft') is None
+""",
+    "13": """
+from app import Meter, utilization
+m = Meter()
+m.restore('{"capacity": 5}')
+assert m.report() == 0.5
+assert utilization(-1) == -0.1
+try:
+    m.update(-1)
+except ValueError:
+    assert m.report() == 0.5
+else:
+    raise AssertionError('missing update guard')
+m.restore('{"capacity": -1}')
+assert m.report() == -0.1
+""",
+    "14": """
+from app import render, update
+assert [update(value) for value in range(10)] == list('0123456789')
+assert render(10) == '!'
+try:
+    update(10)
+except ValueError:
+    pass
+else:
+    raise AssertionError('missing input guard')
+""",
 }
 
 
 def main():
     paths = (ROOT / "skills", ROOT / "docs" / "deslop-engineering", ROOT / "evals")
-    markdown = [ROOT / "README.md"]
+    markdown = sorted(ROOT.glob("*.md"))
     for path in paths:
         markdown.extend(path.rglob("*.md"))
     for path in markdown:
@@ -87,7 +132,7 @@ def main():
             assert (path.parent / target.split("#", 1)[0]).exists(), (path, target)
     print("PASS relative Markdown links")
     cases = ROOT / "evals" / "projects"
-    expected = {f"{index:02}" for index in range(1, 11)}
+    expected = set(PROBES) | {"02"}
     assert {p.name for p in cases.iterdir() if p.is_dir()} == expected
     rubric = (ROOT / "evals" / "grading" / "RUBRICS.md").read_text(encoding="utf-8")
     for case in sorted(expected):

@@ -7,3 +7,5 @@ Compare at least six representative cases and repeat each pair independently whe
 From a separate chat in a chosen target repository, submit `$deslop-engineering audit this repository at HEAD and give an evidence-based architecture report.` Confirm the installed revision in the report and give the separate auditor the report and permitted evidence. Run real-project trials only under their organizer's direction.
 
 See the [Agent Skills evaluation guide](https://agentskills.io/skill-creation/evaluating-skills) and [OpenAI's evaluation walkthrough](https://developers.openai.com/blog/eval-skills).
+
+Cases 01–10 retain the 0.1.0 fixtures. Cases 11–14 add billing output, workspace previews, recovery and a bounded counter. Run `python evals/validate.py` in this repository to verify all fixture observations in isolated copies. The validator exercises fixtures and checks report links. Behavioral effectiveness is measured by independent paired trials.

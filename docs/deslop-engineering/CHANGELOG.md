@@ -1,5 +1,12 @@
 # Deslop Engineering changelog
 
+## 0.1.1
+
+- Prioritize representative checks and distinguish evidence scope from scenario reachability.
+- Trace shared causes, trust boundaries, cross-layer contracts and operational procedures through the existing lenses.
+- Summarize actual lens coverage for substantial High audits.
+- Add four synthetic fixtures for the revised methodology.
+
 ## 0.1.0
 
 - Initial architecture audit, planning, refactoring, review and acceptance workflow.
