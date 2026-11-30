@@ -38,10 +38,13 @@ Counts come from `git ls-tree -rl` and exclude the generated revision marker. A 
 | Original Rust 0.2.0 and MIT attribution | PASS for preservation. Git comparison against `deab9f15b9fb08e815b95a9c43c24220279a2cfe` shows identical source, tests, Cargo configuration, workflows and license. |
 | Upstream suite | NOT RUN for 0.1.1. Prior clean Windows baseline passed 221 unit tests and 25 integration tests with two known host-dependent failures. Linux acceptance remains deferred. |
 | Confidential materials and patch hygiene | Reviewed publication delta for private project details and credential patterns. Fixtures are synthetic. `git diff --check` passed. |
-| Publication and user installation | Pending recorded remote and local checks. |
+| Publication | PASS. The ordinary fast-forward push published branch commit `71bf8d150021ae75d5db1bd4ac26e91c2b8d4585`. `git ls-remote` returned that exact SHA before installation. |
+| User installation and discovery | PASS. Verified the prior 0.1.0 installation against a clean Git export and moved it to a temporary backup outside discovery paths. The installed 0.1.1 copy under `%USERPROFILE%/.agents/skills/deslop-engineering` matched all ten exported skill files and the REVISION marker by relative path and SHA-256. The version and marker matched the pinned implementation. Codex app-server returned exactly one enabled user-scope entry from an unrelated temporary directory. The export contains no evaluation or grader files. |
 | Independent 0.1.1 behavior | NOT RUN. The user will organize independent chats. Fixture execution provides no performance or effectiveness result. |
 
 ## Invoke or restore
+
+Technical acceptance and readiness for independently organized trials are established. Behavioral effectiveness and final product acceptance remain open.
 
 In a fresh Codex chat in the target repository, select `$deslop-engineering` and submit **Audit this repository at HEAD. Report the skill version, its revision and the target Git SHA.** Verify version 0.1.1 and the implementation SHA above against the installed marker.
 
