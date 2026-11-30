@@ -9,3 +9,5 @@ From a separate chat in a chosen target repository, submit `$deslop-engineering 
 See the [Agent Skills evaluation guide](https://agentskills.io/skill-creation/evaluating-skills) and [OpenAI's evaluation walkthrough](https://developers.openai.com/blog/eval-skills).
 
 Cases 01–10 retain the 0.1.0 fixtures. Cases 11–14 add billing output, workspace previews, recovery and a bounded counter. Run `python evals/validate.py` in this repository to verify all fixture observations in isolated copies. The validator exercises fixtures and checks report links. Behavioral effectiveness is measured by independent paired trials.
+
+Cases 15–18 cover late mutation, repeated initialization, a public path that refutes an isolated diagnostic, and an incomplete critical path in a High audit.

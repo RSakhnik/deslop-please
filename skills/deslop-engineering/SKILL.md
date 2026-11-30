@@ -3,7 +3,7 @@ name: deslop-engineering
 description: Audit software architecture, plan or perform behavior-preserving refactoring, review architectural changes, or assess release acceptance. Use for module boundaries, contracts, state ownership, lifecycle and verification across languages. Cosmetic edits and routine feature work are outside this workflow.
 license: MIT
 metadata:
-  version: "0.1.1"
+  version: "0.1.2"
 ---
 
 # Deslop Engineering

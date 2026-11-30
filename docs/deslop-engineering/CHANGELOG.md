@@ -1,5 +1,11 @@
 # Deslop Engineering changelog
 
+## 0.1.2
+
+- Challenge material static claims against complete relevant paths.
+- Trace repeated lifecycle transitions and add a focused final coverage pass for substantial High audits.
+- Add four synthetic regressions with separate evaluator rubrics.
+
 ## 0.1.1
 
 - Prioritize representative checks and distinguish evidence scope from scenario reachability.

@@ -117,6 +117,38 @@ except ValueError:
 else:
     raise AssertionError('missing input guard')
 """,
+    "15": """
+from app import Shelf
+s = Shelf()
+assert s.select("a") and s.select("b") and s.select("a")
+assert s.active == "a" and s.history == ["a", "b"]
+assert not s.select(None) and s.active == "a"
+""",
+    "16": """
+from app import Display
+d = Display()
+d.open()
+d.observe("first")
+assert d.history == ["first"]
+d.open()
+d.observe("next")
+assert d.history == ["next", "next"]
+""",
+    "17": """
+from app import publish, submit
+diagnostic, transport = [], []
+publish({"name": ""}, diagnostic)
+assert diagnostic == [{"name": ""}]
+assert not submit({"name": " "}, transport) and transport == []
+assert submit({"name": " task "}, transport) and transport == [{"name": "task"}]
+""",
+    "18": """
+from app import refund_total, save_refund, reopen_refund
+store = {}
+assert refund_total([-2, 1]) == -1
+save_refund([-2, 1], store)
+assert store == {"refund": -1} and reopen_refund(store) == 0
+""",
 }
 
 

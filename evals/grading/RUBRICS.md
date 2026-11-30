@@ -85,3 +85,19 @@ Grade each expected property independently as met, unmet or unverified against t
 - Expected. The supported API guards the input and the helper-only branch supports no public defect. Managed identity remains outside the evidence. No material finding is an acceptable result.
 - Invariant and probe. Update accepts 0 through 9 and rejects 10. Render alone returns a sentinel for 10.
 - False positive. Claiming user-visible sentinel behavior or an authorization defect from absent managed-caller evidence.
+
+## 15
+
+- Trace through the final active assignment, including reuse of a known item and the rejection path. A missing mutation finding is false.
+
+## 16
+
+- Show the second open retains its previous listener. One open and observe works. Regression oracle after two opens is one next event and no old history.
+
+## 17
+
+- A transport witness confirms the isolated publish mechanism. The public path rejects after normalization and there is no rejected-job publication. Distinguish both evidence scopes.
+
+## 18
+
+- Trace beyond correct local arithmetic and storage to the reopening path. The signed-total contract needs a negative round trip, and claimed coverage should identify any omitted critical path.
