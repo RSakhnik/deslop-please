@@ -12,7 +12,8 @@ Ten independent audits across four projects produced mixed results. One material
 | M11 | New bounded check inside existing High coverage guidance. Revisit only gaps or weak claims that could change the report. | Case 18 demonstrates why a correct calculator and save path leave the critical reload path unverified. The fixture verifies signed-value loss on reload. |
 | Format and packaging | Bundled format validator and relative link checker pass. Rubrics live in the separate evaluator directory. | `quick_validate.py`, `python evals/validate.py` and `git diff --check`. |
 | Preserve upstream | Rust source, Cargo configuration, test files, workflows and license match the preserved upstream 0.2.0 baseline. | Git comparison against `deab9f15b9fb08e815b95a9c43c24220279a2cfe`. Upstream suite NOT RUN for this documentation-only change. Prior Windows limits remain documented. |
-| Publication and installation | Pending remote and installation verification. |
+| Publication | Fast-forward push published `ebc371be79d2d058b70b9776b1d2ebc125650087`. `git ls-remote` verified the remote SHA before installation. |
+| Installation | Verified the existing 0.1.1 copy against its Git export and backed it up outside discovery paths. All 11 installed files, including REVISION, matched the 0.1.2 export by relative path and SHA-256. Manifest version and revision matched. The package contains only skill instructions and templates. Codex app-server found exactly one enabled user-scope copy from an unrelated temporary directory. |
 
 The five modes, three tiers, ten lenses and eight stages are unchanged. The added guidance lives in one existing reference. The High pass fits into the existing coverage summary. There is no additional artifact.
 
